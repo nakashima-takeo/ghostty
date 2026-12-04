@@ -3728,7 +3728,18 @@ pub fn eraseDisplay(
             // at a prompt scrolls the screen contents prior to clearing.
             // Most shells send `ESC [ H ESC [ 2 J` so we can't just check
             // our current cursor position. See #905
-            if (self.screens.active_key == .primary) at_prompt: {
+            //
+            // The erase is a plain clear while a command is running, that
+            // is, after OSC 133;C marks the start of its output. Then the
+            // erase comes from the command, not from Ctrl+L at a prompt.
+            // For example, macOS `clear` sends `CSI 3 J CSI H CSI 2 J`: it
+            // erases the scrollback and then the screen. The prompt it was
+            // typed at is the last non-blank row, so without this check the
+            // screen would be scrolled into the scrollback that was just
+            // erased.
+            if (self.screens.active_key == .primary and
+                self.screens.active.cursor.semantic_content != .output)
+            at_prompt: {
                 // Go from the bottom of the active up and see if we're
                 // at a prompt.
                 const active_br = self.screens.active.pages.getBottomRight(
@@ -17548,4 +17559,38 @@ test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
     t.eraseDisplay(.complete, false);
 
     try testing.expect(t.screens.active.pages.total_rows > t.screens.active.pages.rows);
+}
+
+test "Terminal: eraseDisplay complete while a command runs does not scroll" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 10, .rows = 15 });
+    defer t.deinit(alloc);
+
+    // Command output, then `clear` typed at a prompt and run. Everything
+    // below the `clear` line is blank, so the prompt it was typed at is
+    // the last non-blank row.
+    for (0..10) |_| {
+        try t.printString("x");
+        t.carriageReturn();
+        try t.linefeed();
+    }
+    try t.semanticPrompt(.init(.prompt_start));
+    try t.printString("$ ");
+    try t.semanticPrompt(.init(.end_prompt_start_input));
+    try t.printString("clear");
+    t.carriageReturn();
+    try t.linefeed();
+    try t.semanticPrompt(.init(.end_input_start_output));
+
+    // What macOS `clear` sends: erase the scrollback, then the screen.
+    t.eraseDisplay(.scrollback, false);
+    t.setCursorPos(1, 1);
+    t.eraseDisplay(.complete, false);
+
+    // The screen was erased, not scrolled into the scrollback.
+    try testing.expectEqual(t.screens.active.pages.rows, t.screens.active.pages.total_rows);
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("", str);
 }
