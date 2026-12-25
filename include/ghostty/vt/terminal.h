@@ -3190,7 +3190,9 @@ typedef enum GHOSTTY_ENUM_TYPED {
   /**
    * The mouse pointer shape requested by the application through OSC 22.
    *
-   * Initially GHOSTTY_MOUSE_SHAPE_TEXT. Excludes host hover overrides.
+   * Unless the program asks for a shape, this is GHOSTTY_MOUSE_SHAPE_DEFAULT
+   * while mouse events are reported to it and GHOSTTY_MOUSE_SHAPE_TEXT
+   * otherwise. Excludes host hover overrides.
    *
    * Output type: GhosttyMouseShape *
    */

@@ -14,6 +14,7 @@ const Action = stream.Action;
 const Screen = @import("Screen.zig");
 const color = @import("color.zig");
 const modes = @import("modes.zig");
+const mouse = @import("mouse.zig");
 const osc = @import("osc.zig");
 const osc_color = @import("osc/parsers/color.zig");
 const kitty_clipboard = @import("kitty/clipboard.zig");
@@ -731,6 +732,7 @@ pub const Handler = struct {
                 // A reset turns off synchronized output, ending its hold.
                 const sync = self.terminal.modes.get(.synchronized_output);
                 self.terminal.fullReset();
+                self.resetMouseShape();
                 if (sync) self.renderHold(false);
 
                 // Full reset clears grants
@@ -747,7 +749,7 @@ pub const Handler = struct {
             .end_hyperlink => self.terminal.screens.active.endHyperlink(),
             .semantic_prompt => try self.semanticPrompt(value),
             .mouse_shape => self.terminal.mouse_shape = value,
-            .mouse_shape_reset => self.terminal.mouse_shape = .text,
+            .mouse_shape_reset => self.resetMouseShape(),
             .color_operation => self.colorOperation(
                 &value.requests,
                 value.terminator,
@@ -1992,6 +1994,20 @@ pub const Handler = struct {
         func(self, held);
     }
 
+    fn setMouseEvent(self: *Handler, event: mouse.Event) void {
+        self.terminal.flags.mouse_event = event;
+        self.resetMouseShape();
+    }
+
+    /// Return to the shape of the mouse that the program gets unless it asks
+    /// for another one. It isn't text while clicks go to the program.
+    fn resetMouseShape(self: *Handler) void {
+        self.terminal.mouse_shape = if (self.terminal.flags.mouse_event != .none)
+            .default
+        else
+            .text;
+    }
+
     fn setMode(self: *Handler, mode: modes.Mode, enabled: bool) !void {
         // Synchronized output is reported as a render hold. We only report
         // real changes. Reporting a set during a hold would be harmful
@@ -2051,34 +2067,10 @@ pub const Handler = struct {
 
             .report_visibility => if (enabled) self.sendVisibilityReport(),
 
-            .mouse_event_x10 => {
-                if (enabled) {
-                    self.terminal.flags.mouse_event = .x10;
-                } else {
-                    self.terminal.flags.mouse_event = .none;
-                }
-            },
-            .mouse_event_normal => {
-                if (enabled) {
-                    self.terminal.flags.mouse_event = .normal;
-                } else {
-                    self.terminal.flags.mouse_event = .none;
-                }
-            },
-            .mouse_event_button => {
-                if (enabled) {
-                    self.terminal.flags.mouse_event = .button;
-                } else {
-                    self.terminal.flags.mouse_event = .none;
-                }
-            },
-            .mouse_event_any => {
-                if (enabled) {
-                    self.terminal.flags.mouse_event = .any;
-                } else {
-                    self.terminal.flags.mouse_event = .none;
-                }
-            },
+            .mouse_event_x10 => self.setMouseEvent(if (enabled) .x10 else .none),
+            .mouse_event_normal => self.setMouseEvent(if (enabled) .normal else .none),
+            .mouse_event_button => self.setMouseEvent(if (enabled) .button else .none),
+            .mouse_event_any => self.setMouseEvent(if (enabled) .any else .none),
 
             .mouse_format_utf8 => self.terminal.flags.mouse_format = if (enabled) .utf8 else .x10,
             .mouse_format_sgr => self.terminal.flags.mouse_format = if (enabled) .sgr else .x10,

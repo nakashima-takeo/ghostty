@@ -7930,6 +7930,13 @@ test "get mouse_shape" {
         .{ "\x1b]22;\x1b\\", mouse.Shape.text },
         .{ "\x1b]22;default\x07", mouse.Shape.default },
         .{ "\x1b]22;text\x07", mouse.Shape.text },
+        // Mouse reporting changes the shape that a reset returns to.
+        .{ "\x1b[?1000h", mouse.Shape.default },
+        .{ "\x1b]22;pointer\x07", mouse.Shape.pointer },
+        .{ "\x1b]22;\x07", mouse.Shape.default },
+        .{ "\x1b[?1000l", mouse.Shape.text },
+        .{ "\x1b[?1003h", mouse.Shape.default },
+        .{ "\x1bc", mouse.Shape.text },
     };
     inline for (cases) |case| {
         vt_write(t, case[0], case[0].len);
