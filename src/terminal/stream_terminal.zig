@@ -108,6 +108,12 @@ pub const Handler = struct {
     /// with EFBIG.
     kitty_clipboard_write_max_bytes: usize = kitty_clipboard.max_write_size,
 
+    /// True if another terminal reads the same output and has the clipboard.
+    /// It handles every clipboard request (OSC 52, OSC 1337, OSC 5522), so
+    /// this one must not reply to them, not even to deny them. Queries for
+    /// clipboard features are still answered here, as supported.
+    clipboard_external: bool = false,
+
     /// Called for escape sequences this library does not implement, so you
     /// can implement them yourself. See `UnknownSequence` for the kinds of
     /// sequences that are reported.
@@ -1013,6 +1019,8 @@ pub const Handler = struct {
         data: []const u8,
         terminator: osc.Terminator,
     ) !void {
+        if (self.clipboard_external) return;
+
         const location: clipboard.Location = switch (kind) {
             's' => .selection,
             'p' => .primary,
@@ -1171,6 +1179,8 @@ pub const Handler = struct {
         self: *Handler,
         v: Action.Value(.kitty_clipboard),
     ) error{OutOfMemory}!void {
+        if (self.clipboard_external) return;
+
         // Decode and validate the metadata.
         var arena: std.heap.ArenaAllocator = .init(self.terminal.gpa());
         defer arena.deinit();
@@ -1930,6 +1940,7 @@ pub const Handler = struct {
         // Kitty paste events (mode 5522) can't work without a clipboard
         // read effect, so if that isn't set mark it as unrecognized.
         if (mode == .kitty_paste_events and
+            !self.clipboard_external and
             self.effects.clipboard_read == null)
         {
             report.state = .not_recognized;
@@ -4510,6 +4521,60 @@ test "clipboard_read effect callback" {
     S.reply_twice = true;
     s.nextSlice("\x1B]52;c;?\x1B\\");
     try testing.expectEqualStrings("\x1B]52;c;aGVsbG8=\x1B\\", S.written.items);
+}
+
+test "external clipboard ignores requests" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: std.ArrayList(u8) = .empty;
+
+        fn writePty(_: *Handler, data: []const u8) void {
+            written.appendSlice(testing.allocator, data) catch @panic("OOM");
+        }
+
+        fn clipboardWrite(_: *Handler, _: clipboard.Write) void {
+            unreachable;
+        }
+
+        fn clipboardRead(_: *Handler, _: clipboard.Read) void {
+            unreachable;
+        }
+    };
+    S.written = .empty;
+    defer S.written.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // Without effects, requests are denied and paste events unsupported.
+    s.nextSlice("\x1B]5522;type=read;Lg==\x1B\\" ++ "\x1B[?5522$p");
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=read:status=EPERM\x1B\\" ++ "\x1B[?5522;0$y",
+        S.written.items,
+    );
+
+    // The setting takes precedence over any effects.
+    S.written.clearRetainingCapacity();
+    s.handler.clipboard_external = true;
+    s.handler.effects.clipboard_write = &S.clipboardWrite;
+    s.handler.effects.clipboard_read = &S.clipboardRead;
+    s.nextSlice("\x1B]52;c;aGVsbG8=\x1B\\" ++
+        "\x1B]52;c;?\x1B\\" ++
+        "\x1B]5522;type=read;Lg==\x1B\\" ++
+        "\x1B]5522;type=write\x1B\\" ++
+        "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;!\x1B\\" ++
+        "\x1B]5522;type=wdata\x1B\\");
+    try testing.expectEqualStrings("", S.written.items);
+
+    // Paste events are supported even if there are no effects.
+    s.handler.effects.clipboard_read = null;
+    s.nextSlice("\x1B[?5522$p" ++ "\x1B[?5522h" ++ "\x1B[?5522$p");
+    try testing.expectEqualStrings("\x1B[?5522;2$y" ++ "\x1B[?5522;1$y", S.written.items);
 }
 
 test "clipboard_write allocation failure is ignored" {

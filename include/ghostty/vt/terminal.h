@@ -2780,6 +2780,44 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalResizeWindowFn
    */
   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 47,
+
+  /**
+   * Set whether another terminal that reads the same output handles the
+   * clipboard.
+   *
+   * This is for a terminal without a user interface that keeps a copy of
+   * what a terminal with one shows. The program must get a single reply to
+   * each request, and only the other terminal has a clipboard.
+   *
+   * When true, clipboard requests (OSC 52, OSC 1337, and OSC 5522) are
+   * ignored without a reply, and neither
+   * GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE nor
+   * GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ is called. Unlike having no
+   * callbacks, this doesn't deny OSC 5522 requests, and queries for paste
+   * events (mode 5522) are answered as supported.
+   *
+   * This is preserved across a full reset (RIS).
+   *
+   * A NULL value pointer resets to the built-in default of false.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_CLIPBOARD_EXTERNAL = 48,
+
+  /**
+   * Set whether the terminal may be visible to the user.
+   *
+   * This is the answer when the running program asks for the visibility
+   * (CSI ? 998 n) or enables visibility reports (mode 2033). Changing it
+   * doesn't send a report, even while mode 2033 is enabled.
+   *
+   * This is preserved across a full reset (RIS).
+   *
+   * A NULL value pointer resets to the built-in default of true.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_VISIBLE = 49,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 

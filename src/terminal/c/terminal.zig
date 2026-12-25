@@ -1485,6 +1485,8 @@ pub const Option = enum(c_int) {
     xt_checksum_extension = 45,
     program_status = 46,
     resize_window = 47,
+    clipboard_external = 48,
+    visible = 49,
 
     /// Input type expected for setting the option.
     pub fn InType(comptime self: Option) type {
@@ -1520,6 +1522,8 @@ pub const Option = enum(c_int) {
             .title_report,
             .xt_checksum_report,
             .resize_pull_scrollback,
+            .clipboard_external,
+            .visible,
             => ?*const bool,
             .kitty_image_medium_temp_file => ?*const lib.String,
             .apc_max_bytes,
@@ -1763,6 +1767,10 @@ fn setTyped(
         .clipboard_write_max_bytes => wrapper.stream.handler.kitty_clipboard_write_max_bytes =
             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
         .resize_pull_scrollback => wrapper.terminal.flags.resize_pull_scrollback =
+            if (value) |ptr| ptr.* else true,
+        .clipboard_external => wrapper.stream.handler.clipboard_external =
+            if (value) |ptr| ptr.* else false,
+        .visible => wrapper.terminal.flags.visible =
             if (value) |ptr| ptr.* else true,
         .xt_checksum_extension => {
             const bits = if (value) |ptr| ptr.* else 0;
@@ -4500,6 +4508,48 @@ test "set resize pull scrollback" {
     // NULL restores the default.
     try testing.expectEqual(Result.success, set(t, .resize_pull_scrollback, null));
     try testing.expect(t.?.terminal.flags.resize_pull_scrollback);
+}
+
+test "set clipboard external" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+    try testing.expect(!t.?.stream.handler.clipboard_external);
+
+    const enabled = true;
+    try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
+    try testing.expect(t.?.stream.handler.clipboard_external);
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(t, .clipboard_external, null));
+    try testing.expect(!t.?.stream.handler.clipboard_external);
+}
+
+test "set visible" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+    try testing.expect(t.?.terminal.flags.visible);
+
+    // This is preserved across a full reset.
+    const hidden = false;
+    try testing.expectEqual(Result.success, set(t, .visible, &hidden));
+    reset(t);
+    try testing.expect(!t.?.terminal.flags.visible);
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(t, .visible, null));
+    try testing.expect(t.?.terminal.flags.visible);
 }
 
 test "set and get selection" {
