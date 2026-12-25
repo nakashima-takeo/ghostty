@@ -483,11 +483,26 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
     self.config.deinit();
     self.config = config.*;
 
+    self.applyConfigLocked();
+    td.backend.changeConfig(&self.config);
+
+    // The config could have changed any of our colors so update mode 2031.
+    // This is written directly rather than queued as a color_scheme_report
+    // message because we're on the io thread, the only reader of our
+    // mailbox: if the mailbox were full, queueing would wait forever.
+    self.colorSchemeReportLocked(td, false) catch |err| {
+        log.warn("error sending color scheme report err={}", .{err});
+    };
+}
+
+/// Apply our current configuration to the terminal.
+fn applyConfigLocked(self: *Termio) void {
+    const config = &self.config;
+
     // Update our stream handler. The stream handler uses the same
     // renderer mutex so this is safe to do despite being executed
     // from another thread.
-    self.terminal_stream.handler.changeConfig(&self.config);
-    td.backend.changeConfig(&self.config);
+    self.terminal_stream.handler.changeConfig(config);
 
     // Update the configuration that we know about.
     //
@@ -518,14 +533,84 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
     // Set the image limits
     self.terminal.setKittyGraphicsSizeLimit(self.alloc, config.image_storage_limit);
     self.terminal.setKittyGraphicsLoadingLimits(.allWithTempDir(global.tmpDirPath()));
+}
 
-    // The config could have changed any of our colors so update mode 2031.
-    // This is written directly rather than queued as a color_scheme_report
-    // message because we're on the io thread, the only reader of our
-    // mailbox: if the mailbox were full, queueing would wait forever.
-    self.colorSchemeReportLocked(td, false) catch |err| {
-        log.warn("error sending color scheme report err={}", .{err});
+/// The longest unfinished sequence that a snapshot may contain.
+const snapshot_continuation_max_bytes = 1024 * 1024;
+
+/// Replace the terminal with the one in a snapshot, and continue in the
+/// middle of the sequence that was being received when it was taken. This
+/// either succeeds or changes nothing.
+///
+/// Whatever the program decides comes from the snapshot, but not the size,
+/// the configuration, or the state of the surface. Those are ours.
+pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
+    const image_storage_limit = limit: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :limit self.config.image_storage_limit;
     };
+
+    // This is slow, so it's important that we don't hold the lock.
+    var reader: std.Io.Reader = .fixed(data);
+    var decoded = try terminalpkg.snapshot.decodeExact(
+        self.alloc,
+        global.io(),
+        &reader,
+        .{
+            .max_continuation_bytes = snapshot_continuation_max_bytes,
+            .kitty_image_storage_limit = image_storage_limit,
+        },
+    );
+    defer decoded.deinit(self.alloc);
+
+    const title = try self.alloc.dupe(u8, decoded.terminal.?.getTitle() orelse "");
+    defer self.alloc.free(title);
+    const pwd = try self.alloc.dupe(u8, decoded.terminal.?.getPwd() orelse "");
+    defer self.alloc.free(pwd);
+
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+
+    // Resizing also ends synchronized output. If the program is in the
+    // middle of it, we don't want to wait for a timeout to show anything.
+    const grid_size = self.size.grid();
+    try decoded.terminal.?.resize(self.alloc, .{
+        .cols = grid_size.columns,
+        .rows = grid_size.rows,
+        .cell_size_px = .{
+            .width = self.size.cell.width,
+            .height = self.size.cell.height,
+        },
+    });
+
+    // Nothing below may fail.
+    const had_title = self.terminal.getTitle() != null;
+    const had_pwd = self.terminal.getPwd() != null;
+    {
+        var restored = decoded.toOwned();
+        restored.screens.supersede(&self.terminal.screens);
+        restored.modes.default = self.terminal.modes.default;
+        restored.flags.focused = self.terminal.flags.focused;
+        restored.flags.visible = self.terminal.flags.visible;
+        restored.flags.password_input = self.terminal.flags.password_input;
+        self.terminal.deinit(self.alloc);
+        self.terminal = restored;
+    }
+    self.terminal.flags.dirty.clear = true;
+    self.applyConfigLocked();
+
+    const handler = &self.terminal_stream.handler;
+    self.terminal_stream.reset();
+    handler.abandonSequences();
+    handler.terminalReplaced(title, had_title, pwd, had_pwd);
+
+    // Even if there's nothing to continue, this schedules a render and wakes
+    // up the thread that handles the messages from above.
+    self.processOutputLocked(switch (decoded.continuation) {
+        .ground => "",
+        .bytes => |bytes| bytes,
+    });
 }
 
 /// Resize the terminal.
@@ -1092,4 +1177,190 @@ test "external: configured input is not sent" {
 
     try std.testing.expectEqual(1, t.config.input.list.items.len);
     try std.testing.expect(t.io.thread_enter_state == null);
+}
+
+/// Encode a snapshot of a terminal that received the given output, in the
+/// same way as the owner of an external pty.
+fn testSnapshot(
+    opts: terminalpkg.Terminal.Options,
+    output: []const u8,
+    continuation: terminalpkg.snapshot.Continuation,
+) ![]const u8 {
+    const alloc = std.testing.allocator;
+    var t: terminalpkg.Terminal = try .init(std.testing.io, alloc, opts);
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice(output);
+
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    try terminalpkg.snapshot.encode(alloc, &writer.writer, &t, .{ .continuation = continuation });
+    return try writer.toOwnedSlice();
+}
+
+test "external: restore snapshot" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(&struct {
+        fn func(config: *configpkg.Config) !void {
+            config.foreground = .{ .r = 1, .g = 2, .b = 3 };
+            config.@"cursor-style" = .bar;
+        }
+    }.func);
+    defer t.destroy();
+
+    // Leave the replaced terminal with a scrollback, on the alternate
+    // screen, and in the middle of a sequence.
+    for (0..10) |_| t.io.processOutput("old\r\n");
+    t.io.processOutput("\x1B[?1049h" ++ "\x1BP+q54");
+    const old_generation = t.io.terminal.screens.generation(.primary);
+    t.io.terminal.flags.focused = false;
+    t.io.terminal.flags.visible = false;
+    t.io.terminal.flags.password_input = true;
+
+    const snapshot = try testSnapshot(
+        .{ .cols = 8, .rows = 3 },
+        "\x1B[?1004h" ++ "\x1B[?2026h" ++ "\x1B[20h" ++ "new long line",
+        .{ .bytes = "\x1B[3" },
+    );
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+
+    // The contents are reflowed to our size and the sequence goes on.
+    t.io.processOutput("1m!");
+    try testing.expectEqual(20, t.io.terminal.cols);
+    try testing.expectEqual(5, t.io.terminal.rows);
+    try t.expectScreen("new long line!");
+    try testing.expect(t.io.terminal.modes.get(.linefeed));
+    try testing.expect(!t.io.terminal.modes.get(.synchronized_output));
+
+    // References into the replaced screens are stale.
+    try testing.expect(t.io.terminal.screens.generation(.primary) != old_generation);
+
+    // Our configuration and state are kept.
+    const expected_fg: terminalpkg.color.RGB = .{ .r = 1, .g = 2, .b = 3 };
+    try testing.expectEqual(expected_fg, t.io.terminal.colors.foreground.get().?);
+    try testing.expectEqual(.bar, t.io.terminal.screens.active.cursor.cursor_style);
+    try testing.expect(t.io.terminal.modes.default.grapheme_cluster);
+    try testing.expect(!t.io.terminal.flags.focused);
+    try testing.expect(!t.io.terminal.flags.visible);
+    try testing.expect(t.io.terminal.flags.password_input);
+}
+
+test "external: restore snapshot reports the state of the surface" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    t.io.terminal.flags.focused = false;
+    t.io.terminal.flags.visible = false;
+
+    {
+        const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, "", .ground);
+        defer testing.allocator.free(snapshot);
+        try t.io.restoreSnapshot(snapshot);
+        try t.expectWritten("");
+    }
+
+    const snapshot = try testSnapshot(
+        .{ .cols = 20, .rows = 5 },
+        "\x1B[?1004h" ++ "\x1B[?2033h" ++ "\x1B[?2031h" ++ "\x1B[?2048h",
+        .ground,
+    );
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+    try t.expectWritten("\x1B[O" ++ "\x1B[?999;2n" ++ "\x1B[?997;2n");
+}
+
+test "external: restore snapshot notifies the surface" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    // The pwd is a URL in the snapshot but a path here.
+    {
+        const snapshot = try testSnapshot(
+            .{ .cols = 20, .rows = 5 },
+            "\x1B]2;title\x1B\\" ++ "\x1B]7;file://localhost/a%20b\x1B\\" ++ "\x1B[?1000h",
+            .ground,
+        );
+        defer testing.allocator.free(snapshot);
+        try t.io.restoreSnapshot(snapshot);
+        try testing.expectEqualStrings("title", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+        const pwd = t.surfaceMessage().?.pwd_change;
+        defer pwd.deinit();
+        try testing.expectEqualStrings("/a b", pwd.slice());
+        try testing.expectEqual(.default, t.surfaceMessage().?.set_mouse_shape);
+        try testing.expect(t.surfaceMessage() == null);
+        try testing.expectEqualStrings("/a b", t.io.terminal.getPwd().?);
+    }
+
+    // A title and pwd that are gone are cleared, but only once.
+    const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, "", .ground);
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+    try testing.expectEqualStrings("", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+    try testing.expectEqualStrings("", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+    try testing.expectEqualStrings("", t.surfaceMessage().?.pwd_change.slice());
+    try testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+    try testing.expect(t.surfaceMessage() == null);
+    try t.io.restoreSnapshot(snapshot);
+    try testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+    try testing.expect(t.surfaceMessage() == null);
+}
+
+test "external: failing to restore a snapshot changes nothing" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    t.io.processOutput("old\x1B[3");
+
+    const long = try testing.allocator.alloc(u8, snapshot_continuation_max_bytes + 1);
+    defer testing.allocator.free(long);
+    @memset(long, 'a');
+    @memcpy(long[0..2], "\x1B]");
+    const too_long = try testSnapshot(.{ .cols = 20, .rows = 5 }, "new", .{ .bytes = long });
+    defer testing.allocator.free(too_long);
+    const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, "new", .ground);
+    defer testing.allocator.free(snapshot);
+
+    for ([_][]const u8{
+        "",
+        "nonsense",
+        too_long,
+        snapshot[0 .. snapshot.len - 1],
+    }) |data| {
+        if (t.io.restoreSnapshot(data)) |_| return error.TestUnexpectedResult else |_| {}
+        try testing.expect(t.surfaceMessage() == null);
+    }
+    t.io.processOutput("1m!");
+    try t.expectScreen("old!");
+}
+
+test "external: restore snapshot in the middle of any sequence" {
+    const testing = std.testing;
+    const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, "new", .ground);
+    defer testing.allocator.free(snapshot);
+
+    // Each of these leaves something behind in the parser or handler.
+    for ([_][]const u8{
+        "\x1B",
+        "\x1B[1;2",
+        "\x1B]2;title",
+        "\x1BP+q54",
+        "\x1BP1000p%begin 1 1 1\n",
+        "\x1B_Gi=1,f=24,s=1,v=1;AAAA",
+        "\x1B]5522;type=write:id=a\x1B\\",
+        "\xE3\x81",
+    }) |unfinished| {
+        const t: *TestExternal = try .create(null);
+        defer t.destroy();
+        t.io.processOutput(unfinished);
+        try t.io.restoreSnapshot(snapshot);
+
+        // tmux control mode can be entered again.
+        t.io.processOutput("!\x1BP1000p\x1B\\!");
+        try t.expectScreen("new!!");
+        try testing.expect(t.io.terminal_stream.handler.kitty_clipboard_write == null);
+        while (t.surfaceMessage()) |_| {}
+    }
 }

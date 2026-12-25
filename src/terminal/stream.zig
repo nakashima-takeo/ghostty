@@ -616,6 +616,22 @@ pub fn Stream(comptime H: type) type {
             self.handler.deinit();
         }
 
+        /// Return to ground, dropping any unfinished sequence as if it was
+        /// never received. The handler isn't notified, so the caller must
+        /// drop what the handler collected for the sequence.
+        pub fn reset(self: *Self) void {
+            const osc_parser = &self.parser.osc_parser;
+            const alloc = osc_parser.alloc;
+            const unknown_max_bytes = osc_parser.unknown_max_bytes;
+            self.parser.deinit();
+            self.parser = .init();
+            osc_parser.alloc = alloc;
+            osc_parser.unknown_max_bytes = unknown_max_bytes;
+
+            self.utf8decoder = .{};
+            if (self.continuation) |*tracker| tracker.reset();
+        }
+
         /// Write the current continuation suffix directly to a caller-owned
         /// writer. The caller must pause and serialize access to this Stream.
         pub fn writeContinuation(

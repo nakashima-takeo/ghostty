@@ -101,6 +101,14 @@ pub fn remove(
     }
 }
 
+/// Continue the generations of another set that this one is about to
+/// replace, so that references into its screens are recognized as stale.
+pub fn supersede(self: *ScreenSet, replaced: *const ScreenSet) void {
+    for (std.enums.values(Key)) |key| {
+        self.generations.put(key, replaced.generation(key) +% 1);
+    }
+}
+
 /// Switch the active screen to the given key. Requires that the
 /// screen is initialized.
 pub fn switchTo(self: *ScreenSet, key: Key) void {
@@ -151,4 +159,21 @@ test "ScreenSet generations" {
     _ = try set.getInit(io, alloc, .alternate, .default);
     try testing.expectEqual(alternate_generation +% 1, set.generation(.alternate));
     try testing.expectEqual(@as(usize, 0), set.generation(.primary));
+}
+
+test "ScreenSet supersede" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var old: ScreenSet = try .init(io, alloc, .default);
+    defer old.deinit(alloc);
+    _ = try old.getInit(io, alloc, .alternate, .default);
+    old.remove(alloc, .alternate);
+
+    // The generations change for every screen, whether or not either set
+    // has it, since a reference may be into one that is long gone.
+    var new: ScreenSet = try .init(io, alloc, .default);
+    defer new.deinit(alloc);
+    new.supersede(&old);
+    try testing.expectEqual(@as(usize, 1), new.generation(.primary));
+    try testing.expectEqual(@as(usize, 2), new.generation(.alternate));
 }

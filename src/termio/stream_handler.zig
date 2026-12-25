@@ -108,16 +108,62 @@ pub const StreamHandler = struct {
     pub const tmux_enabled = terminal.options.tmux_control_mode;
 
     pub fn deinit(self: *StreamHandler) void {
-        self.apc.deinit();
-        self.dcs.deinit();
-        self.kittyClipboardWriteAbort();
+        self.abandonSequences();
         self.kitty_clipboard_grants.deinit(self.alloc);
+    }
+
+    /// Drop everything that was collected for sequences that didn't finish.
+    /// This includes tmux control mode, which is a single long sequence, and
+    /// a Kitty clipboard write, which is a series of them.
+    pub fn abandonSequences(self: *StreamHandler) void {
+        self.apc.deinit();
+        self.apc = .{};
+        self.dcs.deinit();
+        self.dcs = .{};
+        self.kittyClipboardWriteAbort();
         if (comptime tmux_enabled) tmux: {
             const viewer = self.tmux_viewer orelse break :tmux;
             viewer.deinit();
             self.alloc.destroy(viewer);
             self.tmux_viewer = null;
         }
+    }
+
+    /// Tell everyone who keeps a copy of our state about a terminal that was
+    /// replaced as a whole. The title and pwd take the same path as if the
+    /// program had just set them, so `pwd` is a URL.
+    ///
+    /// `had_title` and `had_pwd` are whether the replaced terminal had one.
+    /// They're only cleared if it did.
+    pub fn terminalReplaced(
+        self: *StreamHandler,
+        title: []const u8,
+        had_title: bool,
+        pwd: []const u8,
+        had_pwd: bool,
+    ) void {
+        // The pwd is the title if there's none, and it's still a URL.
+        self.terminal.setPwd("") catch unreachable;
+
+        self.seen_title = false;
+        if (title.len > 0 or had_title) self.windowTitle(title) catch |err| {
+            log.warn("error setting title of replaced terminal err={}", .{err});
+        };
+        if (pwd.len > 0 or had_pwd) self.reportPwd(pwd) catch |err| {
+            log.warn("error setting pwd of replaced terminal err={}", .{err});
+        };
+        self.surfaceMessageWriter(.{ .set_mouse_shape = self.terminal.mouse_shape });
+        self.messageWriter(.{ .linefeed_mode = self.terminal.modes.get(.linefeed) });
+
+        // The program may know the state of another surface. These only
+        // write something if the program asked for it.
+        const flags = &self.terminal.flags;
+        self.messageWriterAlways(.{ .focused = flags.focused });
+        self.messageWriterAlways(.{ .visibility_report = .{
+            .visible = flags.visible,
+            .force = false,
+        } });
+        self.messageWriterAlways(.{ .color_scheme_report = .{ .force = false } });
     }
 
     /// This queues a render operation with the renderer thread. The render
@@ -162,7 +208,8 @@ pub const StreamHandler = struct {
         self.messageWriterAlways(msg);
     }
 
-    /// Send a message even if it's a reply and we don't send those.
+    /// Send a message even if it replies to the program and we leave that
+    /// to the other side.
     inline fn messageWriterAlways(self: *StreamHandler, msg: termio.Message) void {
         self.termio_mailbox.send(msg, self.renderer_state.mutex);
         self.termio_messaged = true;

@@ -1294,6 +1294,20 @@ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 // the time that this returns.
 GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, uintptr_t);
 
+// Replace the terminal of the surface by the one in a snapshot that the owner
+// of the pty took of its copy with libghostty-vt. The output that follows
+// must start right where the snapshot was taken, even if that is in the
+// middle of a sequence. The sequence must be part of the snapshot and must not
+// exceed 1 MiB.
+//
+// The snapshot must come from a libghostty-vt that was built from the same
+// commit. On failure, this returns false and the surface doesn't change.
+//
+// The surface keeps its own size, configuration, focus, visibility, and
+// password input state. If the program asked for reports of its focus,
+// visibility, or color scheme then the surface sends it the current values.
+GHOSTTY_API bool ghostty_surface_restore_snapshot(ghostty_surface_t, const char*, uintptr_t);
+
 // Set whether the program is reading a password, which changes the cursor.
 // This is usually the case if the pty is in canonical mode without echo.
 GHOSTTY_API void ghostty_surface_set_password_input(ghostty_surface_t, bool);

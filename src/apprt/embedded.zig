@@ -2132,6 +2132,20 @@ pub const CAPI = struct {
         core_surface.renderer_state.yieldToDemand(global.io());
     }
 
+    /// Replace the terminal of a surface with an external pty by the one in
+    /// a snapshot from libghostty-vt.
+    export fn ghostty_surface_restore_snapshot(
+        surface: *Surface,
+        ptr: [*]const u8,
+        len: usize,
+    ) bool {
+        surface.core_surface.io.restoreSnapshot(ptr[0..len]) catch |err| {
+            log.err("error restoring snapshot err={}", .{err});
+            return false;
+        };
+        return true;
+    }
+
     /// Set whether the program on the external pty of a surface is reading
     /// a password.
     export fn ghostty_surface_set_password_input(
