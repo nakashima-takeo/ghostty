@@ -149,8 +149,14 @@ pub const StreamHandler = struct {
         if (title.len > 0 or had_title) self.windowTitle(title) catch |err| {
             log.warn("error setting title of replaced terminal err={}", .{err});
         };
-        if (pwd.len > 0 or had_pwd) self.reportPwd(pwd) catch |err| {
+        if (pwd.len > 0) self.reportPwd(pwd) catch |err| {
             log.warn("error setting pwd of replaced terminal err={}", .{err});
+        };
+
+        // The pwd may also have been rejected, for example because it's on
+        // another host. That isn't a reason to keep the one from before.
+        if (had_pwd and self.terminal.getPwd() == null) self.reportPwd("") catch |err| {
+            log.warn("error clearing pwd of replaced terminal err={}", .{err});
         };
         self.surfaceMessageWriter(.{ .set_mouse_shape = self.terminal.mouse_shape });
         self.messageWriter(.{ .linefeed_mode = self.terminal.modes.get(.linefeed) });

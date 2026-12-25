@@ -1359,6 +1359,36 @@ test "external: restore snapshot notifies the surface" {
     try testing.expect(t.surfaceMessage() == null);
 }
 
+test "external: restore snapshot with a pwd that isn't accepted" {
+    const testing = std.testing;
+    for ([_][]const u8{
+        "file://not-this-host.example/a",
+        "file:///a",
+        "/a",
+    }) |url| {
+        const t: *TestExternal = try .create(null);
+        defer t.destroy();
+        t.io.processOutput("\x1B]7;file://localhost/old\x1B\\");
+        try testing.expectEqualStrings("/old", t.surfaceMessage().?.pwd_change.slice());
+        try testing.expectEqualStrings("/old", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+        try testing.expect(t.surfaceMessage() == null);
+
+        const output = try testing.allocator.print("\x1B]7;{s}\x1B\\", .{url});
+        defer testing.allocator.free(output);
+        const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, output, .ground);
+        defer testing.allocator.free(snapshot);
+        try t.io.restoreSnapshot(snapshot);
+
+        // The title was the pwd, so it's gone as well.
+        try testing.expect(t.io.terminal.getPwd() == null);
+        try testing.expectEqualStrings("", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+        try testing.expectEqualStrings("", std.mem.sliceTo(&t.surfaceMessage().?.set_title, 0));
+        try testing.expectEqualStrings("", t.surfaceMessage().?.pwd_change.slice());
+        try testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+        try testing.expect(t.surfaceMessage() == null);
+    }
+}
+
 test "external: failing to restore a snapshot changes nothing" {
     const testing = std.testing;
     const t: *TestExternal = try .create(null);
