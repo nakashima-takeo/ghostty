@@ -1,4 +1,4 @@
-# Orbe 向けの GhosttyKit.zip を焼き、自己検証してから Release ghosttykit-<SHA> に出す（包装は orbe/）。
+# Orbe 向けの GhosttyKit.zip と GhosttyVt.zip を焼き、自己検証してから Release ghosttykit-<SHA> に出す（包装は orbe/）。
 name: orbe-ghosttykit
 
 on:
@@ -76,23 +76,27 @@ jobs:
         run: pack/orbe/build.sh src "$RUNNER_TEMP/GhosttyKit.zip"
 
       - name: verify
-        run: pack/orbe/verify/check.sh "$RUNNER_TEMP/GhosttyKit.zip" "$SHA"
+        run: pack/orbe/verify/check.sh "$RUNNER_TEMP/GhosttyKit.zip" "$RUNNER_TEMP/GhosttyVt.zip" "$SHA"
 
       - name: checksum
         working-directory: ${{ runner.temp }}
-        run: swift package compute-checksum GhosttyKit.zip > GhosttyKit.zip.sha256
+        run: |
+          for ZIP in GhosttyKit.zip GhosttyVt.zip; do
+            swift package compute-checksum "$ZIP" > "$ZIP.sha256"
+          done
 
       - name: release
         working-directory: ${{ runner.temp }}
         run: |
           cat > notes.md <<EOF
-          GhosttyKit for Orbe, built from ghostty \`$SHA\`.
+          GhosttyKit and GhosttyVt for Orbe, built from ghostty \`$SHA\`.
 
-          - checksum (SwiftPM): \`$(cat GhosttyKit.zip.sha256)\`
+          - checksum of GhosttyKit.zip (SwiftPM): \`$(cat GhosttyKit.zip.sha256)\`
+          - checksum of GhosttyVt.zip (SwiftPM): \`$(cat GhosttyVt.zip.sha256)\`
           - build: ReleaseFast, arm64 (\`-Dxcframework-target=native\`)
           - zig: $(zig version)
           - Xcode: $(xcodebuild -version | paste -sd ' ' -)
           - packaging: $GITHUB_SHA ($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)
           EOF
           gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md --latest=false \
-            GhosttyKit.zip GhosttyKit.zip.sha256
+            GhosttyKit.zip GhosttyKit.zip.sha256 GhosttyVt.zip GhosttyVt.zip.sha256

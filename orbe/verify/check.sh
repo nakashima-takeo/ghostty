@@ -1,32 +1,53 @@
 #!/usr/bin/env bash
-# 公開する前の GhosttyKit.zip を確かめる。根の構成・NOTICE が指すライセンス全文・リンクと起動・焼いた版（ReleaseFast と ghostty の SHA）。
-# 使い方: orbe/verify/check.sh <GhosttyKit.zip> <焼いた ghostty の 40 桁 SHA>
+# 公開する前の GhosttyKit.zip と GhosttyVt.zip を確かめる。ルートの構成・NOTICE が指すライセンス全文・公開するシンボルの重なり・両方のリンクと起動・焼いた版（ReleaseFast と ghostty の SHA）。
+# 使い方: orbe/verify/check.sh <GhosttyKit.zip> <GhosttyVt.zip> <焼いた ghostty の 40 桁 SHA>
 set -euo pipefail
 
-[ $# -eq 2 ] || { echo "使い方: $0 <GhosttyKit.zip> <焼いた ghostty の 40 桁 SHA>" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "使い方: $0 <GhosttyKit.zip> <GhosttyVt.zip> <焼いた ghostty の 40 桁 SHA>" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ZIP="$1"
-SHA="$2"
+KIT_ZIP="$1"
+VT_ZIP="$2"
+SHA="$3"
 fail() { echo "エラー: $*" >&2; exit 1; }
 
-ENTRIES="$(zipinfo -1 "$ZIP")"
-has() { grep -qxF "$1" <<<"$ENTRIES"; }
-for ENTRY in GhosttyKit.xcframework/Info.plist share/ghostty/shell-integration/ share/terminfo/78/xterm-ghostty \
-  fonts/JetBrainsMonoNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf NOTICE licenses/ghostty-LICENSE.txt; do
-  has "$ENTRY" || fail "zip に $ENTRY が無い"
-done
-for LICENSE in $(unzip -p "$ZIP" NOTICE | grep -oE 'licenses/[A-Za-z0-9._-]+\.txt' | sort -u); do
-  has "$LICENSE" || fail "NOTICE が指す $LICENSE が zip に無い"
-done
+check_entries() {
+  local ZIP="$1" ENTRIES ENTRY
+  shift
+  ENTRIES="$(zipinfo -1 "$ZIP")"
+  for ENTRY in "$@" NOTICE licenses/ghostty-LICENSE.txt \
+    $(unzip -p "$ZIP" NOTICE | grep -oE 'licenses/[A-Za-z0-9._-]+\.txt' | sort -u); do
+    grep -qxF "$ENTRY" <<<"$ENTRIES" || fail "$(basename "$ZIP") に $ENTRY が無い"
+  done
+}
+check_entries "$KIT_ZIP" GhosttyKit.xcframework/Info.plist share/ghostty/shell-integration/ share/terminfo/78/xterm-ghostty \
+  fonts/JetBrainsMonoNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf
+check_entries "$VT_ZIP" GhosttyVt.xcframework/Info.plist
 
 SCRATCH="$(mktemp -d)"
-trap 'rm -rf "$SCRATCH" "$HERE/GhosttyKit.zip"' EXIT
-cp "$ZIP" "$HERE/GhosttyKit.zip"
-swift build --package-path "$HERE" --scratch-path "$SCRATCH"
-OUT="$("$SCRATCH/debug/verify")"
-echo "$OUT"
+trap 'rm -rf "$SCRATCH" "$HERE/GhosttyKit.zip" "$HERE/GhosttyVt.zip"' EXIT
 
-grep -qxF "build_mode=ReleaseFast" <<<"$OUT" || fail "ReleaseFast で焼かれていない"
-HASH="$(sed -n 's/^version=.*+\([0-9a-f]*\)$/\1/p' <<<"$OUT")"
-[ "${#HASH}" -ge 7 ] && [[ "$SHA" == "$HASH"* ]] || fail "版の SHA ($HASH) が $SHA と合わない"
+symbols() {
+  unzip -q "$2" "$1.xcframework/*" -d "$SCRATCH"
+  nm -gjU "$SCRATCH/$1.xcframework"/*/*.a 2>/dev/null | grep '^_' | sort -u > "$SCRATCH/$1.txt"
+  [ -s "$SCRATCH/$1.txt" ] || fail "$1 の公開するシンボルを読めない"
+}
+symbols GhosttyKit "$KIT_ZIP"
+symbols GhosttyVt "$VT_ZIP"
+SHARED="$(comm -12 "$SCRATCH/GhosttyKit.txt" "$SCRATCH/GhosttyVt.txt")"
+[ -z "$SHARED" ] || fail "2 つのライブラリが公開するシンボルが重なる: $(paste -sd ' ' - <<<"$SHARED")"
+
+cp "$KIT_ZIP" "$HERE/GhosttyKit.zip"
+cp "$VT_ZIP" "$HERE/GhosttyVt.zip"
+for BUILD_SYSTEM in native swiftbuild; do
+  ARGS=(--package-path "$HERE" --scratch-path "$SCRATCH/$BUILD_SYSTEM" --build-system "$BUILD_SYSTEM")
+  swift build "${ARGS[@]}"
+  OUT="$("$(swift build "${ARGS[@]}" --show-bin-path)/verify")"
+  echo "$OUT"
+  for LIB in kit vt; do
+    grep -qxF "$LIB.build_mode=ReleaseFast" <<<"$OUT" || fail "$LIB が ReleaseFast で焼かれていない"
+    HASH="$(sed -n "s/^$LIB\.version=.*+\([0-9a-f]*\)\$/\1/p" <<<"$OUT")"
+    [ "${#HASH}" -ge 7 ] && [[ "$SHA" == "$HASH"* ]] || fail "$LIB の版の SHA ($HASH) が $SHA と合わない"
+  done
+  grep -qxF "vt.cursor_x=3" <<<"$OUT" || fail "VT ライブラリの端末が、書き込んだ 3 文字を反映しない"
+done
 echo "==> OK"

@@ -1,17 +1,22 @@
-GhosttyKit for Orbe
+GhosttyKit and GhosttyVt for Orbe
 
-This archive is built from Ghostty (https://github.com/ghostty-org/ghostty)
-for Orbe (https://github.com/nakashima-takeo/orbe) by the packaging in the
-orbe/ directory of https://github.com/nakashima-takeo/ghostty. It contains
-the third-party software listed below. Each component remains under its own
-license; full texts are in licenses/.
+This archive is one of two built from Ghostty
+(https://github.com/ghostty-org/ghostty) for Orbe
+(https://github.com/nakashima-takeo/orbe) by the packaging in the orbe/
+directory of https://github.com/nakashima-takeo/ghostty. GhosttyVt.zip
+contains GhosttyVt.xcframework, and GhosttyKit.zip contains everything else
+named below. Both archives carry this same file, which lists the third-party
+software in the two of them. Each component remains under its own license;
+full texts are in licenses/.
 
 --------------------------------------------------------------------------------
-Terminal engine (GhosttyKit.xcframework, share/{ghostty,terminfo})
+Terminal engine ({GhosttyKit,GhosttyVt}.xcframework, share/{ghostty,terminfo})
 --------------------------------------------------------------------------------
 
 * libghostty (Ghostty) — MIT License
   The terminal engine, built as the static library in GhosttyKit.xcframework.
+  Its terminal emulation without the user interface (libghostty-vt) is built
+  from the same source as the static library in GhosttyVt.xcframework.
   Ghostty's terminfo database and shell integration scripts are included
   under share/. The shell integration scripts follow the license stated in
   each file's header; some are derived from kitty and are under
@@ -20,8 +25,8 @@ Terminal engine (GhosttyKit.xcframework, share/{ghostty,terminfo})
   License: licenses/ghostty-LICENSE.txt, licenses/GPL-3.0.txt (GPL-3.0 text)
 
   libghostty statically links the third-party components below, so they are
-  compiled into GhosttyKit.xcframework as well. Copyright holders are as
-  stated in each component's license file.
+  compiled into GhosttyKit.xcframework as well. libghostty-vt links a subset
+  of them. Copyright holders are as stated in each component's license file.
 
   - FreeType — FreeType License (FTL) OR GPL-2.0-or-later (used under FTL);
     its BDF and PCF drivers carry an X Window System-style license, as its
