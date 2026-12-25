@@ -28,8 +28,8 @@ trap 'rm -rf "$SCRATCH" "$HERE/GhosttyKit.zip" "$HERE/GhosttyVt.zip"' EXIT
 
 symbols() {
   unzip -q "$2" "$1.xcframework/*" -d "$SCRATCH"
-  nm -gjU "$SCRATCH/$1.xcframework"/*/*.a 2>/dev/null | grep '^_' | sort -u > "$SCRATCH/$1.txt"
-  [ -s "$SCRATCH/$1.txt" ] || fail "$1 の公開するシンボルを読めない"
+  nm -gjU "$SCRATCH/$1.xcframework"/*/*.a 2>/dev/null | grep '^_' | sort -u > "$SCRATCH/$1.txt" \
+    || fail "$1 の公開するシンボルを読めない"
 }
 symbols GhosttyKit "$KIT_ZIP"
 symbols GhosttyVt "$VT_ZIP"
