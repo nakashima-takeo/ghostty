@@ -72,14 +72,10 @@ pub const Backend = union(Kind) {
         }
     }
 
-    pub fn resize(
-        self: *Backend,
-        grid_size: renderer.GridSize,
-        screen_size: renderer.ScreenSize,
-    ) !void {
+    pub fn resize(self: *Backend, size: renderer.Size) !void {
         switch (self.*) {
-            .exec => |*exec| try exec.resize(grid_size, screen_size),
-            .external => |*external| external.resize(grid_size, screen_size),
+            .exec => |*exec| try exec.resize(size.grid(), size.terminal()),
+            .external => |*external| external.resize(size),
         }
     }
 

@@ -534,8 +534,10 @@ typedef struct {
   // Write encoded input to the pty.
   ghostty_surface_external_write_cb write_cb;
 
-  // Resize the pty. The arguments are the columns, the rows, and the width
-  // and height of the grid in pixels.
+  // Resize the pty and the owner's copy of the terminal. The arguments are
+  // the columns, the rows, and the width and height of a cell in pixels, like
+  // for ghostty_terminal_resize. This is also called if only the size of a
+  // cell changed.
   ghostty_surface_external_resize_cb resize_cb;
 
   // The user cleared the screen and scrollback, for example with Cmd+K. Clear

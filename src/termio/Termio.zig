@@ -663,7 +663,7 @@ pub fn resize(
         // Resizing the pty can immediately wake the shell with SIGWINCH.
         // Hold the same lock used by processOutput before notifying it, so
         // its redraw cannot be parsed against the old terminal dimensions.
-        try self.backend.resize(grid_size, size.terminal());
+        try self.backend.resize(size);
 
         // Update the size of our terminal state
         try self.terminal.resize(
@@ -972,7 +972,7 @@ const TestExternal = struct {
     written: std.ArrayList(u8),
 
     /// The last size that the pty was resized to.
-    resized: ?renderer.GridSize,
+    resized: ?struct { renderer.GridSize, renderer.CellSize },
 
     /// The number of times that the user cleared the screen.
     cleared: usize,
@@ -1060,9 +1060,18 @@ const TestExternal = struct {
         self.written.appendSlice(testing.allocator, ptr[0..len]) catch @panic("OOM");
     }
 
-    fn resizePty(ud: ?*anyopaque, columns: u16, rows: u16, _: u32, _: u32) callconv(.c) void {
+    fn resizePty(
+        ud: ?*anyopaque,
+        columns: u16,
+        rows: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+    ) callconv(.c) void {
         const self: *TestExternal = @ptrCast(@alignCast(ud.?));
-        self.resized = .{ .columns = columns, .rows = rows };
+        self.resized = .{
+            .{ .columns = columns, .rows = rows },
+            .{ .width = cell_width_px, .height = cell_height_px },
+        };
     }
 
     fn clear(ud: ?*anyopaque) callconv(.c) void {
@@ -1168,11 +1177,20 @@ test "external: resize" {
 
     // The owner of the pty sends the in-band report.
     t.io.processOutput("\x1B[?2048h");
-    try t.io.resize(&t.thread_data, TestExternal.testSize(30, 6));
-    try std.testing.expectEqual(renderer.GridSize{ .columns = 30, .rows = 6 }, t.resized.?);
+    var size = TestExternal.testSize(30, 6);
+    try t.io.resize(&t.thread_data, size);
+    try std.testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
     try std.testing.expectEqual(30, t.io.terminal.cols);
     try std.testing.expectEqual(6, t.io.terminal.rows);
     try t.expectWritten("");
+
+    // The cells can change without the grid, and aren't what results from
+    // dividing the screen since that doesn't have to be a multiple of them.
+    size.cell = .{ .width = 9, .height = 18 };
+    size.screen = .{ .width = 30 * 9 + 8, .height = 6 * 18 + 17 };
+    try t.io.resize(&t.thread_data, size);
+    try std.testing.expectEqual(renderer.GridSize{ .columns = 30, .rows = 6 }, t.resized.?[0]);
+    try std.testing.expectEqual(size.cell, t.resized.?[1]);
 }
 
 test "external: resize changes the size while it holds the lock" {

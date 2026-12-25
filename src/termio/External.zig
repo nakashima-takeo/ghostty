@@ -36,8 +36,8 @@ pub const Config = struct {
         userdata: ?*anyopaque,
         columns: u16,
         rows: u16,
-        width_px: u32,
-        height_px: u32,
+        cell_width_px: u32,
+        cell_height_px: u32,
     ) callconv(.c) void,
 
     /// The user cleared the screen and the scrollback, so the owner of the
@@ -128,17 +128,14 @@ pub fn threadEnter(self: *External, td: *termio.Termio.ThreadData) void {
     td.backend = .{ .external = {} };
 }
 
-pub fn resize(
-    self: *External,
-    grid_size: renderer.GridSize,
-    screen_size: renderer.ScreenSize,
-) void {
+pub fn resize(self: *External, size: renderer.Size) void {
+    const grid_size = size.grid();
     self.config.resize(
         self.config.userdata,
         grid_size.columns,
         grid_size.rows,
-        screen_size.width,
-        screen_size.height,
+        size.cell.width,
+        size.cell.height,
     );
 }
 
