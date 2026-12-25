@@ -537,7 +537,7 @@ typedef struct {
   // Resize the pty and the owner's copy of the terminal. The arguments are
   // the columns, the rows, and the width and height of a cell in pixels, like
   // for ghostty_terminal_resize. This is also called if only the size of a
-  // cell changed.
+  // cell changed, but not before the first call to ghostty_surface_set_size.
   ghostty_surface_external_resize_cb resize_cb;
 
   // The user cleared the screen and scrollback, for example with Cmd+K. Clear
@@ -1345,6 +1345,10 @@ GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, 
 // The surface keeps its own size, configuration, focus, visibility, and
 // password input state. If the program asked for reports of its focus,
 // visibility, or color scheme then the surface sends it the current values.
+//
+// The size is the one that was last given to ghostty_surface_set_size, even if
+// resize_cb wasn't called for it yet. Before the first of these calls, the
+// terminal has the size of the snapshot.
 GHOSTTY_API bool ghostty_surface_restore_snapshot(ghostty_surface_t, const char*, uintptr_t);
 
 // Set whether the program is reading a password, which changes the cursor.

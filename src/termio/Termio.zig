@@ -566,7 +566,8 @@ const snapshot_continuation_max_bytes = 1024 * 1024;
 /// either succeeds or changes nothing.
 ///
 /// Whatever the program decides comes from the snapshot, but not the size,
-/// the configuration, or the state of the surface. Those are ours.
+/// the configuration, or the state of the surface. Those are ours. Only a
+/// surface that has no size yet keeps the one of the snapshot.
 pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
     const image_storage_limit = limit: {
         self.renderer_state.mutex.lockUncancelable(global.io());
@@ -603,19 +604,36 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
         decoded.terminal.?.setScrollbackMaxLines(limits.lines.explicit);
     }
 
-    // Resizing also ends synchronized output. If the program is in the
-    // middle of it, we don't want to wait for a timeout to show anything.
-    const grid_size = self.size.grid();
+    // The alternate screen loses what doesn't fit, so this can't go through
+    // a size that is outdated or only a placeholder.
+    const size = switch (self.backend) {
+        .exec => self.size,
+        .external => |*external| external.size orelse size: {
+            var size = self.size;
+            size.padding = .{};
+            size.screen = .{
+                .width = decoded.terminal.?.cols * size.cell.width,
+                .height = decoded.terminal.?.rows * size.cell.height,
+            };
+            break :size size;
+        },
+    };
+    const grid_size = size.grid();
     try decoded.terminal.?.resize(self.alloc, .{
         .cols = grid_size.columns,
         .rows = grid_size.rows,
         .cell_size_px = .{
-            .width = self.size.cell.width,
-            .height = self.size.cell.height,
+            .width = size.cell.width,
+            .height = size.cell.height,
         },
     });
 
+    // If the program is in the middle of synchronized output, we don't want
+    // to wait for a timeout to show anything.
+    decoded.terminal.?.modes.set(.synchronized_output, false);
+
     // Nothing below may fail.
+    self.size = size;
     const had_title = self.terminal.getTitle() != null;
     const had_pwd = self.terminal.getPwd() != null;
     {
@@ -648,14 +666,20 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
 pub fn resize(
     self: *Termio,
     td: *ThreadData,
-    size: renderer.Size,
+    requested: renderer.Size,
 ) !void {
-    const grid_size = size.grid();
-
     // Enter the critical area that we want to keep small
-    {
+    const size = size: {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
+
+        // A snapshot may already have been restored to a later size than the
+        // requested one, and would lose contents if we went back.
+        const size = switch (self.backend) {
+            .exec => requested,
+            .external => |*external| external.size.?,
+        };
+        const grid_size = size.grid();
 
         // Whoever processes output or restores a snapshot reads this.
         self.size = size;
@@ -686,7 +710,9 @@ pub fn resize(
         {
             try self.sizeReportLocked(td, .mode_2048);
         }
-    }
+
+        break :size size;
+    };
 
     // Mail the renderer so that it can update the GPU and re-render
     _ = self.renderer_mailbox.push(global.io(), .{ .resize = size }, .{ .forever = {} });
@@ -1033,6 +1059,7 @@ const TestExternal = struct {
             .mailbox = &self.io.mailbox,
             .backend = .{ .external = {} },
         };
+        self.setSize(testSize(20, 5));
         return self;
     }
 
@@ -1053,6 +1080,12 @@ const TestExternal = struct {
             .cell = .{ .width = 10, .height = 20 },
             .padding = .{},
         };
+    }
+
+    /// Set the size of the surface. The terminal keeps its own until the
+    /// message about this is handled.
+    fn setSize(self: *TestExternal, size: ?renderer.Size) void {
+        self.io.backend.external.size = size;
     }
 
     fn write(ud: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
@@ -1178,6 +1211,7 @@ test "external: resize" {
     // The owner of the pty sends the in-band report.
     t.io.processOutput("\x1B[?2048h");
     var size = TestExternal.testSize(30, 6);
+    t.setSize(size);
     try t.io.resize(&t.thread_data, size);
     try std.testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
     try std.testing.expectEqual(30, t.io.terminal.cols);
@@ -1188,6 +1222,7 @@ test "external: resize" {
     // dividing the screen since that doesn't have to be a multiple of them.
     size.cell = .{ .width = 9, .height = 18 };
     size.screen = .{ .width = 30 * 9 + 8, .height = 6 * 18 + 17 };
+    t.setSize(size);
     try t.io.resize(&t.thread_data, size);
     try std.testing.expectEqual(renderer.GridSize{ .columns = 30, .rows = 6 }, t.resized.?[0]);
     try std.testing.expectEqual(size.cell, t.resized.?[1]);
@@ -1196,6 +1231,7 @@ test "external: resize" {
 test "external: resize changes the size while it holds the lock" {
     const t: *TestExternal = try .create(null);
     defer t.destroy();
+    t.setSize(TestExternal.testSize(30, 6));
 
     const mutex = t.renderer_state.mutex;
     mutex.lockUncancelable(global.io());
@@ -1322,6 +1358,61 @@ test "external: restore snapshot" {
     try testing.expect(!t.io.terminal.flags.focused);
     try testing.expect(!t.io.terminal.flags.visible);
     try testing.expect(t.io.terminal.flags.password_input);
+}
+
+test "external: restore snapshot before the surface has a size" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    t.setSize(null);
+
+    const snapshot = try testSnapshot(
+        .{ .cols = 30, .rows = 8 },
+        "\x1B[?1049h" ++ "\x1B[?2026h" ++ "\x1B[8;26Hright",
+        .ground,
+    );
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+    const expected = "\n\n\n\n\n\n\n" ++ "                         right";
+    try testing.expectEqual(30, t.io.terminal.cols);
+    try testing.expectEqual(8, t.io.terminal.rows);
+    try t.expectScreen(expected);
+    try testing.expect(!t.io.terminal.modes.get(.synchronized_output));
+
+    // This returns to our size, which must be the one of the snapshot too.
+    t.io.processOutput("\x1B[?40h");
+    try t.expectScreen(expected);
+
+    // The pty learns about the first real size, even if nothing changes.
+    try testing.expect(t.resized == null);
+    const size = TestExternal.testSize(30, 8);
+    t.setSize(size);
+    try t.io.resize(&t.thread_data, size);
+    try testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
+    try t.expectScreen(expected);
+}
+
+test "external: restore snapshot while a resize is delayed" {
+    const testing = std.testing;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    const size = TestExternal.testSize(30, 8);
+    t.setSize(size);
+
+    const snapshot = try testSnapshot(
+        .{ .cols = 30, .rows = 8 },
+        "\x1B[?1049h" ++ "\x1B[8;26Hright",
+        .ground,
+    );
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+    const expected = "\n\n\n\n\n\n\n" ++ "                         right";
+    try t.expectScreen(expected);
+
+    // The message can be one from before the latest size.
+    try t.io.resize(&t.thread_data, TestExternal.testSize(20, 5));
+    try testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
+    try t.expectScreen(expected);
 }
 
 test "external: restore snapshot keeps the scrollback limits" {

@@ -141,6 +141,11 @@ inspector: ?*inspectorpkg.Inspector = null,
 /// All our sizing information.
 size: rendererpkg.Size,
 
+/// True while the size is only the one that every surface starts with, and
+/// an external pty must not learn about it. It's never true for a command
+/// that we start ourselves, since that has to start with some size.
+size_placeholder: bool = false,
+
 /// The configuration derived from the main config. We "derive" it so that
 /// we don't have a shared pointer hanging around that we need to worry about
 /// the lifetime of. This makes updating config at runtime easier.
@@ -673,6 +678,10 @@ pub fn init(
     // Outside the block, IO has now taken ownership of our temporary state
     // so we can just defer this and not the subcomponents.
     errdefer self.io.deinit();
+
+    // The program on an external pty can have been running for a while, with
+    // a size that is unrelated to the one that we start with.
+    self.size_placeholder = self.io.backend == .external;
 
     // Report initial cell size on surface creation
     _ = try rt_app.performAction(
@@ -2589,6 +2598,21 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
     }
 }
 
+/// Resize the terminal to our current size. This doesn't happen immediately
+/// since the IO thread delays it in case that we're resized again.
+fn queueResize(self: *Surface) void {
+    if (self.size_placeholder) return;
+    switch (self.io.backend) {
+        .exec => {},
+        .external => |*external| {
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            defer self.renderer_state.mutex.unlock(global.io());
+            external.size = self.size;
+        },
+    }
+    self.queueIo(.{ .resize = self.size }, .unlocked);
+}
+
 /// Change the cell size for the terminal grid. This can happen as
 /// a result of changing the font size at runtime.
 fn setCellSize(self: *Surface, size: rendererpkg.CellSize) !void {
@@ -2597,7 +2621,7 @@ fn setCellSize(self: *Surface, size: rendererpkg.CellSize) !void {
     self.balancePaddingIfNeeded();
 
     // Notify the terminal
-    self.queueIo(.{ .resize = self.size }, .unlocked);
+    self.queueResize();
 
     // Update our terminal default size if necessary.
     self.recomputeInitialSize() catch |err| {
@@ -2694,8 +2718,10 @@ pub fn sizeCallback(self: *Surface, size: apprt.SurfaceSize) !void {
     // Update our screen size, but only if it actually changed. And if
     // the screen size didn't change, then our grid size could not have
     // changed, so we just return.
-    if (self.size.screen.equals(new_screen_size)) return;
+    if (!self.size_placeholder and
+        self.size.screen.equals(new_screen_size)) return;
 
+    self.size_placeholder = false;
     try self.resize(new_screen_size);
 }
 
@@ -2719,7 +2745,7 @@ fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
     }
 
     // Mail the IO thread
-    self.queueIo(.{ .resize = self.size }, .unlocked);
+    self.queueResize();
 
     // Mail the render thread so it updates its padding and screen size.
     _ = self.renderer_thread.mailbox.push(
