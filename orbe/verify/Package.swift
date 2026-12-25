@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// check.sh が検証する 2 つの zip をこの位置へ置く。リンク設定は Orbe の linkerSettings と同じ顔ぶれに、
+// check.sh は、検証する 2 つの zip をこのディレクトリへ置く。verify のリンク設定は、Orbe の linkerSettings と同じフレームワーク・ライブラリに、
 // Orbe では他の依存が持ち込む IOSurface・UniformTypeIdentifiers を足したもの。
 let package = Package(
   name: "GhosttyKitVerify",
@@ -27,5 +27,7 @@ let package = Package(
         .linkedLibrary("stdc++"),
       ]
     ),
+    // Orbe の端末ホストは、GhosttyKit も追加のフレームワークも使わずに GhosttyVt をリンクする。
+    .executableTarget(name: "verify-vt", dependencies: ["GhosttyVt"]),
   ]
 )

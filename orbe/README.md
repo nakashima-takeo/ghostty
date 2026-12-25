@@ -7,12 +7,12 @@
 どちらも ReleaseFast・arm64 で、1 回のビルドから作る。ルートに、共通の `NOTICE` と `licenses/` を持つ。
 
 - `GhosttyKit.zip`: 描画まで行う端末。`GhosttyKit.xcframework/`、`share/{ghostty,terminfo}/`、`fonts/`（JetBrains Mono Nerd Font 4 本）。
-- `GhosttyVt.zip`: 画面を持たない端末（libghostty-vt）。`GhosttyVt.xcframework/`。GhosttyKit と同じ実行ファイルにリンクできるよう、公開するシンボルを C API に絞っている。
+- `GhosttyVt.zip`: 画面を持たない端末（libghostty-vt）。`GhosttyVt.xcframework/`。GhosttyKit と同じ実行ファイルにリンクできるよう、公開するシンボルを C API に絞っている。GhosttyKit がなくても、追加のフレームワーク・ライブラリを指定しなくても、単独でリンクできる。
 
 ## ファイル
 
 - `build.sh <ghostty のソース> <出力する GhosttyKit.zip> [追加の zig build 引数…]`: 焼いて zip にする唯一の手順。`GhosttyVt.zip` は同じフォルダーに出る。
-- `verify/check.sh <GhosttyKit.zip> <GhosttyVt.zip> <SHA>`: 公開前の自己検証（構成・シンボルの重なり・リンクと起動・版）。
+- `verify/check.sh <GhosttyKit.zip> <GhosttyVt.zip> <SHA>`: 公開前の自己検証（構成・シンボルの重なり・両方をリンクした起動・GhosttyVt だけをリンクした起動・版）。
 - `NOTICE`・`licenses/`: zip の中身の帰属。Orbe の `NOTICE`・`licenses/` と対で追随する。
 
 ## 公開

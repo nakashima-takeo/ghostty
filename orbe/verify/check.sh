@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 公開する前の GhosttyKit.zip と GhosttyVt.zip を確かめる。ルートの構成・NOTICE が指すライセンス全文・公開するシンボルの重なり・両方のリンクと起動・焼いた版（ReleaseFast と ghostty の SHA）。
+# 公開する前の GhosttyKit.zip と GhosttyVt.zip を確かめる。ルートの構成・NOTICE が指すライセンス全文・公開するシンボルの重なり・両方をリンクした起動と GhosttyVt だけをリンクした起動・焼いた版（ReleaseFast と ghostty の SHA）。
 # 使い方: orbe/verify/check.sh <GhosttyKit.zip> <GhosttyVt.zip> <焼いた ghostty の 40 桁 SHA>
 set -euo pipefail
 
@@ -41,7 +41,8 @@ cp "$VT_ZIP" "$HERE/GhosttyVt.zip"
 for BUILD_SYSTEM in native swiftbuild; do
   ARGS=(--package-path "$HERE" --scratch-path "$SCRATCH/$BUILD_SYSTEM" --build-system "$BUILD_SYSTEM")
   swift build "${ARGS[@]}"
-  OUT="$("$(swift build "${ARGS[@]}" --show-bin-path)/verify")"
+  BIN="$(swift build "${ARGS[@]}" --show-bin-path)"
+  OUT="$("$BIN/verify")"
   echo "$OUT"
   for LIB in kit vt; do
     grep -qxF "$LIB.build_mode=ReleaseFast" <<<"$OUT" || fail "$LIB が ReleaseFast で焼かれていない"
@@ -49,5 +50,8 @@ for BUILD_SYSTEM in native swiftbuild; do
     [ "${#HASH}" -ge 7 ] && [[ "$SHA" == "$HASH"* ]] || fail "$LIB の版の SHA ($HASH) が $SHA と合わない"
   done
   grep -qxF "vt.cursor_x=3" <<<"$OUT" || fail "VT ライブラリの端末が、書き込んだ 3 文字を反映しない"
+  VT_OUT="$("$BIN/verify-vt")"
+  echo "$VT_OUT"
+  grep -qxE "vt\.snapshot_size=[1-9][0-9]*" <<<"$VT_OUT" || fail "GhosttyVt だけをリンクした実行ファイルが、snapshot を書き出せない"
 done
 echo "==> OK"
