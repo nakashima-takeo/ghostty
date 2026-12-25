@@ -977,7 +977,7 @@ const TestExternal = struct {
             .size = testSize(20, 5),
             .full_config = &self.config,
             .config = derived,
-            .backend = .{ .external = .init(.{
+            .backend = .{ .external = .init(alloc, .{
                 .userdata = self,
                 .write = write,
                 .resize = resizePty,

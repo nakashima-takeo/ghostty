@@ -1312,6 +1312,19 @@ GHOSTTY_API bool ghostty_surface_restore_snapshot(ghostty_surface_t, const char*
 // This is usually the case if the pty is in canonical mode without echo.
 GHOSTTY_API void ghostty_surface_set_password_input(ghostty_surface_t, bool);
 
+// Notify the surface that the command exited, after its last output. The
+// surface drops input from then on, and shows or closes itself as it would if
+// it had started the command.
+//
+// The arguments are the exit code, how long the command ran in milliseconds,
+// the arguments that it was started with as a NULL-terminated array, and
+// whether the surface stays open.
+GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t,
+                                                 uint32_t,
+                                                 uint64_t,
+                                                 const char* const*,
+                                                 bool);
+
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
 GHOSTTY_API void* ghostty_surface_quicklook_font(ghostty_surface_t);

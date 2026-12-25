@@ -10,9 +10,13 @@
 const External = @This();
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const renderer = @import("../renderer.zig");
 const termio = @import("../termio.zig");
 const ProcessInfo = @import("../pty.zig").ProcessInfo;
+
+const log = std.log.scoped(.io_external);
 
 /// How this backend reaches the owner of the pty. The callbacks are called
 /// on the IO thread, possibly with the renderer state lock held, so they
@@ -63,8 +67,60 @@ pub const Config = struct {
 
 config: Config,
 
-pub fn init(config: Config) External {
-    return .{ .config = config };
+/// Owns the memory of the fields below.
+arena: ArenaAllocator,
+
+/// Whether the command exited. The fields below may only be read once this
+/// is true, and don't change from then on.
+exited: std.atomic.Value(bool) = .init(false),
+
+/// The arguments that the command was started with.
+args: []const [:0]const u8 = &.{},
+
+/// Whether the surface stays open now that the command exited. This comes
+/// from the owner of the pty since our configuration isn't necessarily the
+/// one that the command was started with.
+wait_after_command: bool = false,
+
+pub fn init(alloc: Allocator, config: Config) External {
+    return .{ .config = config, .arena = .init(alloc) };
+}
+
+pub fn deinit(self: *External) void {
+    self.arena.deinit();
+}
+
+/// Record that the command exited. Input is dropped from now on. Returns
+/// false if this was already known.
+///
+/// This and `Termio.processOutput` must not be called at the same time.
+pub fn processExit(
+    self: *External,
+    args: []const ?[*:0]const u8,
+    wait_after_command: bool,
+) bool {
+    if (self.exited.load(.monotonic)) return false;
+
+    // The arguments are only used in an error message, and it's worse if
+    // the surface doesn't notice the exit.
+    self.args = dupeArgs(self.arena.allocator(), args) catch |err| args: {
+        log.warn("error copying args of exited command err={}", .{err});
+        break :args &.{};
+    };
+    self.wait_after_command = wait_after_command;
+    self.exited.store(true, .release);
+    return true;
+}
+
+fn dupeArgs(
+    alloc: Allocator,
+    args: []const ?[*:0]const u8,
+) Allocator.Error![]const [:0]const u8 {
+    const result = try alloc.alloc([:0]const u8, args.len);
+    for (args, result) |arg, *dst| {
+        dst.* = try alloc.dupeSentinel(u8, std.mem.span(arg.?), 0);
+    }
+    return result;
 }
 
 pub fn threadEnter(self: *External, td: *termio.Termio.ThreadData) void {
@@ -91,6 +147,9 @@ pub fn clearScreen(self: *External) void {
 }
 
 pub fn queueWrite(self: *External, data: []const u8, linefeed: bool) void {
+    // If the command exited then we don't send any more writes.
+    if (self.exited.load(.acquire)) return;
+
     // Fast
     if (!linefeed) return self.write(data);
 
@@ -122,7 +181,7 @@ const TestWriter = struct {
     written: std.ArrayList(u8) = .empty,
 
     fn external(self: *TestWriter) External {
-        return .init(.{
+        return .init(std.testing.allocator, .{
             .userdata = self,
             .write = TestWriter.write,
             .resize = undefined,
@@ -142,6 +201,7 @@ test "queueWrite replaces CR with CRLF in linefeed mode" {
     var writer: TestWriter = .{};
     defer writer.written.deinit(testing.allocator);
     var external = writer.external();
+    defer external.deinit();
 
     external.queueWrite("a\rb", false);
     try testing.expectEqualStrings("a\rb", writer.written.items);
@@ -149,6 +209,26 @@ test "queueWrite replaces CR with CRLF in linefeed mode" {
     writer.written.clearRetainingCapacity();
     external.queueWrite("\ra\r\rb\r", true);
     try testing.expectEqualStrings("\r\na\r\n\r\nb\r\n", writer.written.items);
+}
+
+test "processExit drops writes and keeps the first exit" {
+    const testing = std.testing;
+
+    var writer: TestWriter = .{};
+    defer writer.written.deinit(testing.allocator);
+    var external = writer.external();
+    defer external.deinit();
+
+    external.queueWrite("a", false);
+    try testing.expect(external.processExit(&.{ "sh", "-c" }, true));
+    external.queueWrite("b", false);
+    try testing.expectEqualStrings("a", writer.written.items);
+
+    try testing.expect(!external.processExit(&.{"other"}, false));
+    try testing.expectEqual(2, external.args.len);
+    try testing.expectEqualStrings("sh", external.args[0]);
+    try testing.expectEqualStrings("-c", external.args[1]);
+    try testing.expect(external.wait_after_command);
 }
 
 test "C config requires all callbacks" {

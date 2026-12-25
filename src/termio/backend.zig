@@ -31,7 +31,7 @@ pub const Backend = union(Kind) {
     pub fn deinit(self: *Backend) void {
         switch (self.*) {
             .exec => |*exec| exec.deinit(),
-            .external => {},
+            .external => |*external| external.deinit(),
         }
     }
 

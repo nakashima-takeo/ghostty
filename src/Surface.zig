@@ -668,7 +668,7 @@ pub fn init(
             // another process, in which case there is nothing to start.
             if (comptime @hasDecl(apprt.runtime.Surface, "termioExternal")) {
                 if (rt_surface.termioExternal()) |external| {
-                    break :io_backend .{ .external = .init(external) };
+                    break :io_backend .{ .external = .init(alloc, external) };
                 }
             }
 
@@ -1377,7 +1377,10 @@ fn childExited(self: *Surface, info: apprt.surface.Message.ChildExited) void {
 
     // Waiting after command we stop here. The terminal is updated, our
     // state is updated, and now its up to the user to decide what to do.
-    if (self.config.wait_after_command) return;
+    if (switch (self.io.backend) {
+        .exec => self.config.wait_after_command,
+        .external => |*external| external.wait_after_command,
+    }) return;
 
     // If we aren't waiting after the command, then we exit immediately
     // with no confirmation.
@@ -1396,7 +1399,7 @@ fn childExitedAbnormally(
     // Build up our command for the error message
     const command = try std.mem.join(alloc, " ", switch (self.io.backend) {
         .exec => |*exec| exec.subprocess.args,
-        .external => &.{},
+        .external => |*external| external.args,
     });
     const runtime_str = try alloc.print("{d} ms", .{info.runtime_ms});
 

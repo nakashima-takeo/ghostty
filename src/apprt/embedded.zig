@@ -2160,6 +2160,29 @@ pub const CAPI = struct {
         );
     }
 
+    /// Notify a surface with an external pty that its command exited.
+    export fn ghostty_surface_process_exit(
+        surface: *Surface,
+        exit_code: u32,
+        runtime_ms: u64,
+        argv: [*:null]const ?[*:0]const u8,
+        wait_after_command: bool,
+    ) void {
+        const io = &surface.core_surface.io;
+        const external = switch (io.backend) {
+            .external => |*v| v,
+            .exec => {
+                log.warn("ignoring exit for a surface that has its own command", .{});
+                return;
+            },
+        };
+        if (!external.processExit(std.mem.span(argv), wait_after_command)) return;
+        _ = io.surface_mailbox.push(.{ .child_exited = .{
+            .exit_code = exit_code,
+            .runtime_ms = runtime_ms,
+        } }, .{ .forever = {} });
+    }
+
     /// Send raw text to the terminal. This is treated like a paste
     /// so this isn't useful for sending escape sequences. For that,
     /// individual key input should be used.
