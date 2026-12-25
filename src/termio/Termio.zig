@@ -642,13 +642,15 @@ pub fn resize(
     td: *ThreadData,
     size: renderer.Size,
 ) !void {
-    self.size = size;
     const grid_size = size.grid();
 
     // Enter the critical area that we want to keep small
     {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
+
+        // Whoever processes output or restores a snapshot reads this.
+        self.size = size;
 
         // Resizing the pty can immediately wake the shell with SIGWINCH.
         // Hold the same lock used by processOutput before notifying it, so
@@ -1163,6 +1165,32 @@ test "external: resize" {
     try std.testing.expectEqual(30, t.io.terminal.cols);
     try std.testing.expectEqual(6, t.io.terminal.rows);
     try t.expectWritten("");
+}
+
+test "external: resize changes the size while it holds the lock" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    const mutex = t.renderer_state.mutex;
+    mutex.lockUncancelable(global.io());
+    const thread = thread: {
+        errdefer mutex.unlock(global.io());
+        break :thread try std.Thread.spawn(.{}, struct {
+            fn main(test_: *TestExternal) void {
+                test_.io.resize(&test_.thread_data, TestExternal.testSize(30, 6)) catch
+                    @panic("resize failed");
+            }
+        }.main, .{t});
+    };
+
+    // Everything that happens before taking the lock has now happened.
+    while (mutex.state.load(.acquire) != .contended) std.atomic.spinLoopHint();
+    const size = t.io.size;
+    mutex.unlock(global.io());
+    thread.join();
+
+    try std.testing.expectEqual(TestExternal.testSize(20, 5), size);
+    try std.testing.expectEqual(TestExternal.testSize(30, 6), t.io.size);
 }
 
 test "external: clear screen" {
