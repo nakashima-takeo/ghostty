@@ -159,8 +159,41 @@ const ThreadEnterState = struct {
                 .file => |f| f.close(global.io()),
             }
         }
+
+        /// Read the contents. If this allocates, the memory is not freed.
+        fn read(self: Input, arena: Allocator) ![]const u8 {
+            return switch (self) {
+                .string => |v| v,
+                .file => |f| try compat_file.readToEndAlloc(
+                    f,
+                    arena,
+                    10 * 1024 * 1024, // 10 MiB max
+                ),
+            };
+        }
     };
 };
+
+/// Read everything that is sent to a command after it is started, for a
+/// command that is started elsewhere.
+pub fn readInitialInput(
+    alloc: Allocator,
+    config: *const configpkg.Config,
+) ![]const u8 {
+    const state = try ThreadEnterState.create(alloc, config) orelse
+        return try alloc.dupe(u8, "");
+    defer state.destroy();
+
+    const inputs = try state.prepareInput();
+    defer for (inputs) |input| input.deinit();
+
+    var result: std.ArrayList(u8) = .empty;
+    errdefer result.deinit(alloc);
+    for (inputs) |input| {
+        try result.appendSlice(alloc, try input.read(state.arena.allocator()));
+    }
+    return try result.toOwnedSlice(alloc);
+}
 
 /// The configuration for this IO that is derived from the main
 /// configuration. This must be exported so that we don't need to
@@ -408,28 +441,18 @@ pub fn threadEnter(
     errdefer self.backend.threadExit(data);
 
     // If we have inputs, then queue them all up.
-    for (inputs orelse &.{}) |input| switch (input) {
-        .string => |v| self.queueWrite(data, v, false) catch |err| {
-            log.warn("failed to queue input string err={}", .{err});
+    for (inputs orelse &.{}) |input| {
+        const contents = input.read(
+            self.thread_enter_state.?.arena.allocator(),
+        ) catch |err| {
+            log.warn("failed to read input err={}", .{err});
             return error.InputFailed;
-        },
-        .file => |f| {
-            const contents = compat_file.readToEndAlloc(
-                f,
-                self.alloc,
-                10 * 1024 * 1024, // 10 MiB max
-            ) catch |err| {
-                log.warn("failed to read input file err={}", .{err});
-                return error.InputFailed;
-            };
-            defer self.alloc.free(contents);
-
-            self.queueWrite(data, contents, false) catch |err| {
-                log.warn("failed to queue input file err={}", .{err});
-                return error.InputFailed;
-            };
-        },
-    };
+        };
+        self.queueWrite(data, contents, false) catch |err| {
+            log.warn("failed to queue input err={}", .{err});
+            return error.InputFailed;
+        };
+    }
 }
 
 pub fn threadExit(self: *Termio, data: *ThreadData) void {
@@ -1363,4 +1386,34 @@ test "external: restore snapshot in the middle of any sequence" {
         try testing.expect(t.io.terminal_stream.handler.kitty_clipboard_write == null);
         while (t.surfaceMessage()) |_| {}
     }
+}
+
+test "readInitialInput reads strings and files in order" {
+    const testing = std.testing;
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = "input", .data = "b\x00" });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = path_buf[0..try tmp_dir.dir.realPathFile(testing.io, "input", &path_buf)];
+
+    var config: configpkg.Config = try .default(testing.allocator);
+    defer config.deinit();
+    const config_alloc = config.arenaAlloc();
+    {
+        const input = try readInitialInput(testing.allocator, &config);
+        defer testing.allocator.free(input);
+        try testing.expectEqualStrings("", input);
+    }
+
+    try config.input.parseCLI(config_alloc, "raw:a\\n");
+    try config.input.parseCLI(config_alloc, try config_alloc.print("path:{s}", .{path}));
+    try config.input.parseCLI(config_alloc, "raw:c");
+    {
+        const input = try readInitialInput(testing.allocator, &config);
+        defer testing.allocator.free(input);
+        try testing.expectEqualStrings("a\nb\x00c", input);
+    }
+
+    try config.input.parseCLI(config_alloc, "path:/nonexistent/input");
+    try testing.expectError(error.InputNotFound, readInitialInput(testing.allocator, &config));
 }

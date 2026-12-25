@@ -482,25 +482,13 @@ pub fn init(
     rt_app: *apprt.runtime.App,
     rt_surface: *apprt.runtime.Surface,
 ) !void {
-    // Apply our conditional state. If we fail to apply the conditional state
-    // then we log and attempt to move forward with the old config.
-    var config_: ?configpkg.Config = config_original.changeConditionalState(
-        app.config_conditional_state,
-    ) catch |err| err: {
-        log.warn("failed to apply conditional state to config err={}", .{err});
-        break :err null;
-    };
+    // Apply our conditional state.
+    var config_ = conditionalConfig(config_original, app);
     defer if (config_) |*c| c.deinit();
 
     // We want a config pointer for everything so we get that either
     // based on our conditional state or the original config.
-    const config: *const configpkg.Config = if (config_) |*c| config: {
-        // We want to preserve our original working directory. We
-        // don't need to dupe memory here because termio will derive
-        // it. We preserve this so directory inheritance works.
-        c.@"working-directory" = config_original.@"working-directory";
-        break :config c;
-    } else config_original;
+    const config: *const configpkg.Config = if (config_) |*c| c else config_original;
 
     // Get our configuration
     var derived_config = try DerivedConfig.init(alloc, config);
@@ -609,17 +597,7 @@ pub fn init(
     errdefer io_thread.deinit();
 
     self.* = .{
-        .id = id: {
-            while (true) {
-                const candidate = candidate: {
-                    const rng_impl: std.Random.IoSource = .{ .io = global.io() };
-                    const rng = rng_impl.interface();
-                    break :candidate rng.int(u64);
-                };
-                if (candidate == 0) continue;
-                break :id candidate;
-            }
-        },
+        .id = randomId(),
         .alloc = alloc,
         .app = app,
         .rt_app = rt_app,
@@ -648,16 +626,6 @@ pub fn init(
         .config_conditional_state = app.config_conditional_state,
     };
 
-    // The command we're going to execute
-    const command: ?configpkg.Command = command: {
-        if (app.first) {
-            if (config.@"initial-command") |command| {
-                break :command command;
-            }
-        }
-        break :command config.command;
-    };
-
     // Start our IO implementation
     // This separate block ({}) is important because our errdefers must
     // be scoped here to be valid.
@@ -672,41 +640,13 @@ pub fn init(
                 }
             }
 
-            // Exec.init takes ownership of the env even if it fails, so the
-            // errdefer for it must not reach past the call.
-            const env = termio_env: {
-                var env = rt_surface.defaultTermioEnv() catch |err| env: {
-                    // If an error occurs, we don't want to block surface startup.
-                    log.warn("error getting env map for surface err={}", .{err});
-                    break :env global.environMap() catch std.process.Environ.Map.init(alloc);
-                };
-                errdefer env.deinit();
-
-                // don't leak GHOSTTY_LOG to any subprocesses
-                _ = env.orderedRemove("GHOSTTY_LOG");
-
-                var buf: [18]u8 = undefined;
-                try env.put(
-                    "GHOSTTY_SURFACE_ID",
-                    std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
-                );
-
-                break :termio_env env;
-            };
-
-            break :io_backend .{ .exec = try .init(alloc, .{
-                .command = command,
-                .env = env,
-                .env_override = config.env,
-                .shell_integration = config.@"shell-integration",
-                .shell_integration_features = config.@"shell-integration-features",
-                .cursor_blink = config.@"cursor-style-blink",
-                .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
-                .resources_dir = global.resourcesDir().host(),
-                .term = config.term,
-                .rt_pre_exec_info = .init(config),
-                .rt_post_fork_info = .init(config),
-            }) };
+            break :io_backend .{ .exec = try initExec(
+                alloc,
+                config,
+                app,
+                rt_surface.defaultTermioEnv(),
+                self.id,
+            ) };
         };
         errdefer io_backend.deinit();
 
@@ -801,7 +741,7 @@ pub fn init(
         // For xdg-terminal-exec execution we special-case and set the window
         // title to the command being executed. This allows window managers
         // to set custom styling based on the command being executed.
-        const v = command orelse break :xdg;
+        const v = surfaceCommand(config, app) orelse break :xdg;
         const title = v.string(alloc) catch |err| {
             log.warn(
                 "error copying command for title, title will not be set err={}",
@@ -815,7 +755,7 @@ pub fn init(
             .set_title,
             .{ .title = title },
         );
-    } else if (command) |cmd| switch (cmd) {
+    } else if (surfaceCommand(config, app)) |cmd| switch (cmd) {
         // If a user specifies a command it is appropriate to set the title as argv[0]
         // we know in the case of a direct command it has been supplied by the user
         .direct => |cmd_str| if (cmd_str.len != 0) {
@@ -835,6 +775,136 @@ pub fn init(
     // We are no longer the first surface
     app.first = false;
 }
+
+/// The configuration of a new surface, which is the given one with the
+/// conditional state of the app applied to it. This is null if that makes no
+/// difference. If it fails then we log and attempt to move forward with the
+/// old config.
+fn conditionalConfig(
+    config_original: *const configpkg.Config,
+    app: *const App,
+) ?configpkg.Config {
+    var config = (config_original.changeConditionalState(
+        app.config_conditional_state,
+    ) catch |err| {
+        log.warn("failed to apply conditional state to config err={}", .{err});
+        return null;
+    }) orelse return null;
+
+    // We want to preserve our original working directory. We
+    // don't need to dupe memory here because termio will derive
+    // it. We preserve this so directory inheritance works.
+    config.@"working-directory" = config_original.@"working-directory";
+    return config;
+}
+
+/// The command that a new surface executes, or null for the default one.
+fn surfaceCommand(
+    config: *const configpkg.Config,
+    app: *const App,
+) ?configpkg.Command {
+    if (app.first) {
+        if (config.@"initial-command") |command| return command;
+    }
+    return config.command;
+}
+
+fn randomId() u64 {
+    const rng_impl: std.Random.IoSource = .{ .io = global.io() };
+    const rng = rng_impl.interface();
+    while (true) {
+        const candidate = rng.int(u64);
+        if (candidate != 0) return candidate;
+    }
+}
+
+/// Initialize the backend of a new surface that executes a command. This
+/// doesn't start it.
+fn initExec(
+    alloc: Allocator,
+    config: *const configpkg.Config,
+    app: *const App,
+    rt_env: anyerror!std.process.Environ.Map,
+    id: u64,
+) !termio.Exec {
+    // Exec.init takes ownership of the env even if it fails, so the
+    // errdefer for it must not reach past the call.
+    const env = termio_env: {
+        var env = rt_env catch |err| env: {
+            // If an error occurs, we don't want to block surface startup.
+            log.warn("error getting env map for surface err={}", .{err});
+            break :env global.environMap() catch std.process.Environ.Map.init(alloc);
+        };
+        errdefer env.deinit();
+
+        // don't leak GHOSTTY_LOG to any subprocesses
+        _ = env.orderedRemove("GHOSTTY_LOG");
+
+        var buf: [18]u8 = undefined;
+        try env.put(
+            "GHOSTTY_SURFACE_ID",
+            std.mem.print(&buf, "0x{x:0>16}", .{id}) catch unreachable,
+        );
+
+        break :termio_env env;
+    };
+
+    return try .init(alloc, .{
+        .command = surfaceCommand(config, app),
+        .env = env,
+        .env_override = config.env,
+        .shell_integration = config.@"shell-integration",
+        .shell_integration_features = config.@"shell-integration-features",
+        .cursor_blink = config.@"cursor-style-blink",
+        .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
+        .resources_dir = global.resourcesDir().host(),
+        .term = config.term,
+        .rt_pre_exec_info = .init(config),
+        .rt_post_fork_info = .init(config),
+    });
+}
+
+/// What a surface runs, for a pty that belongs to another process.
+pub const Launch = struct {
+    args: []const [:0]const u8,
+    env: [:null]const ?[*:0]const u8,
+    working_directory: ?[:0]const u8,
+    input: []const u8,
+    wait_after_command: bool,
+
+    /// Get what a new surface would run if it was created now. The memory
+    /// is allocated in the arena, and isn't freed on failure either.
+    pub fn init(
+        arena: Allocator,
+        config_original: *const configpkg.Config,
+        app: *const App,
+        rt_env: anyerror!std.process.Environ.Map,
+    ) !Launch {
+        var config_ = conditionalConfig(config_original, app);
+        defer if (config_) |*c| c.deinit();
+        const config: *const configpkg.Config = if (config_) |*c| c else config_original;
+
+        var exec = try initExec(arena, config, app, rt_env, randomId());
+        defer exec.deinit();
+        const subprocess = &exec.subprocess;
+
+        const args = try arena.alloc([:0]const u8, subprocess.args.len);
+        for (subprocess.args, args) |arg, *dst| {
+            dst.* = try arena.dupeSentinel(u8, arg, 0);
+        }
+
+        return .{
+            .args = args,
+            .env = try Command.createNullDelimitedEnvMap(arena, &subprocess.env.?),
+            .working_directory = if (subprocess.cwd) |cwd|
+                try arena.dupeSentinel(u8, cwd, 0)
+            else
+                null,
+            .input = try termio.Termio.readInitialInput(arena, config),
+            .wait_after_command = config.@"wait-after-command",
+        };
+    }
+};
 
 pub fn deinit(self: *Surface) void {
     // Stop search thread
@@ -6757,4 +6827,69 @@ test "promptClickRelativeRow" {
         );
         try testing.expectEqual(case.expected, promptClickRelativeRow(&pages, prompt, click));
     }
+}
+
+test "Launch has the configured command, environment, and input" {
+    const testing = std.testing;
+    var arena: ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var app: App = undefined;
+    app.first = true;
+    app.config_conditional_state = .{};
+
+    var config: configpkg.Config = try .default(testing.allocator);
+    defer config.deinit();
+    const config_alloc = config.arenaAlloc();
+    config.@"initial-command" = .{ .direct = &.{ "first", "arg" } };
+    config.command = .{ .direct = &.{"second"} };
+    try config.env.parseCLI(config_alloc, "A=configured");
+    try config.input.parseCLI(config_alloc, "raw:one\\n");
+    try config.input.parseCLI(config_alloc, "raw:two");
+    config.@"working-directory" = .{ .path = "/tmp" };
+    config.@"wait-after-command" = true;
+
+    const TestEnv = struct {
+        fn env() !std.process.Environ.Map {
+            var map: std.process.Environ.Map = .init(testing.allocator);
+            errdefer map.deinit();
+            try map.put("A", "inherited");
+            try map.put("B", "inherited");
+            try map.put("GHOSTTY_LOG", "true");
+            return map;
+        }
+
+        fn get(launch: *const Launch, key: []const u8) ?[]const u8 {
+            for (launch.env) |entry| {
+                const str = std.mem.span(entry.?);
+                if (std.mem.cutPrefix(u8, str, key)) |rest| {
+                    if (rest.len > 0 and rest[0] == '=') return rest[1..];
+                }
+            }
+            return null;
+        }
+    };
+
+    {
+        const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
+
+        // The command may be wrapped, for example in a login shell on macOS.
+        const args = launch.args[launch.args.len - 2 ..];
+        try testing.expectEqualStrings("first", args[0]);
+        try testing.expectEqualStrings("arg", args[1]);
+
+        try testing.expectEqualStrings("configured", TestEnv.get(&launch, "A").?);
+        try testing.expectEqualStrings("inherited", TestEnv.get(&launch, "B").?);
+        try testing.expectEqualStrings("/tmp", TestEnv.get(&launch, "PWD").?);
+        try testing.expect(TestEnv.get(&launch, "GHOSTTY_SURFACE_ID") != null);
+        try testing.expect(TestEnv.get(&launch, "GHOSTTY_LOG") == null);
+        try testing.expectEqualStrings("/tmp", launch.working_directory.?);
+        try testing.expectEqualStrings("one\ntwo", launch.input);
+        try testing.expect(launch.wait_after_command);
+    }
+
+    // Only the first surface executes the initial command.
+    app.first = false;
+    const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
+    try testing.expectEqualStrings("second", launch.args[launch.args.len - 1]);
 }

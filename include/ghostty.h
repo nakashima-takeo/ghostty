@@ -562,6 +562,29 @@ typedef struct {
   const ghostty_surface_external_s* external;
 } ghostty_surface_config_s;
 
+// What a surface runs. Everything is owned by the struct, including the
+// strings. See ghostty_launch_new.
+typedef struct {
+  // The arguments, starting with the command, which may have to be looked up
+  // in PATH. NULL-terminated.
+  const char* const* argv;
+
+  // The whole environment as KEY=VALUE strings. NULL-terminated.
+  const char* const* env;
+
+  // The working directory, or NULL for the one of the process that starts the
+  // command. A surface falls back to the latter if it can't be accessed.
+  const char* working_directory;
+
+  // What to write to the pty once the command started. Not NULL-terminated.
+  const char* input;
+  uintptr_t input_len;
+
+  // Whether the surface stays open after the command exited. Pass this and
+  // argv to ghostty_surface_process_exit.
+  bool wait_after_command;
+} ghostty_launch_s;
+
 typedef struct {
   uint16_t columns;
   uint16_t rows;
@@ -1290,6 +1313,20 @@ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 // to handle earlier notifications. Stop calling them before freeing the
 // surface.
 
+// Get what a surface with the given configuration would run, without starting
+// it. The owner of the pty can start this for a surface that has the external
+// pty set. Returns NULL on failure, for example if a file of the "input"
+// configuration can't be read. Free the result with ghostty_launch_free.
+//
+// Unlike the rest of these APIs, call this from the thread that calls
+// ghostty_app_tick, and before creating the surface, since the first surface
+// may run another command. Call it in the process that has the surface and
+// not in the owner of the pty: the result depends on the environment and the
+// path of the executable (GHOSTTY_BIN_DIR).
+GHOSTTY_API const ghostty_launch_s* ghostty_launch_new(ghostty_app_t,
+                                                          const ghostty_surface_config_s*);
+GHOSTTY_API void ghostty_launch_free(const ghostty_launch_s*);
+
 // Process output of the pty. All of it has been applied to the terminal by
 // the time that this returns.
 GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, uintptr_t);
@@ -1318,7 +1355,8 @@ GHOSTTY_API void ghostty_surface_set_password_input(ghostty_surface_t, bool);
 //
 // The arguments are the exit code, how long the command ran in milliseconds,
 // the arguments that it was started with as a NULL-terminated array, and
-// whether the surface stays open.
+// whether the surface stays open. For a command from ghostty_launch_new, the
+// last two are its argv and wait_after_command.
 GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t,
                                                  uint32_t,
                                                  uint64_t,

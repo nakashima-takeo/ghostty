@@ -509,28 +509,12 @@ pub const Surface = struct {
         external: ?*const termio.External.Config.C = null,
     };
 
-    pub fn init(self: *Surface, app: *App, opts: Options) !void {
-        self.* = .{
-            .app = app,
-            .platform = try .init(opts.platform_tag, opts.platform),
-            .userdata = opts.userdata,
-            .core_surface = undefined,
-            .content_scale = .{
-                .x = @floatCast(opts.scale_factor),
-                .y = @floatCast(opts.scale_factor),
-            },
-            .size = .{ .width = 800, .height = 600 },
-            .cursor_pos = .{ .x = -1, .y = -1 },
-            .external = if (opts.external) |v| try v.config() else null,
-        };
-
-        // Add ourselves to the list of surfaces on the app.
-        try app.core_app.addSurface(self);
-        errdefer app.core_app.deleteSurface(self);
-
+    /// The configuration of a new surface, which is the one of the app with
+    /// the given options applied to it. The options must outlive it.
+    fn newConfig(app: *App, opts: Options) !Config {
         // Shallow copy the config so that we can modify it.
         var config = try apprt.surface.newConfig(app.core_app, &app.config, opts.context);
-        defer config.deinit();
+        errdefer config.deinit();
 
         // If we have a working directory from the options then we set it.
         if (opts.working_directory) |c_wd| {
@@ -620,6 +604,31 @@ pub const Surface = struct {
         if (opts.wait_after_command) {
             config.@"wait-after-command" = true;
         }
+
+        return config;
+    }
+
+    pub fn init(self: *Surface, app: *App, opts: Options) !void {
+        self.* = .{
+            .app = app,
+            .platform = try .init(opts.platform_tag, opts.platform),
+            .userdata = opts.userdata,
+            .core_surface = undefined,
+            .content_scale = .{
+                .x = @floatCast(opts.scale_factor),
+                .y = @floatCast(opts.scale_factor),
+            },
+            .size = .{ .width = 800, .height = 600 },
+            .cursor_pos = .{ .x = -1, .y = -1 },
+            .external = if (opts.external) |v| try v.config() else null,
+        };
+
+        // Add ourselves to the list of surfaces on the app.
+        try app.core_app.addSurface(self);
+        errdefer app.core_app.deleteSurface(self);
+
+        var config = try newConfig(app, opts);
+        defer config.deinit();
 
         // Initialize our surface right away. We're given a view that is
         // ready to use.
@@ -1223,6 +1232,10 @@ pub const Surface = struct {
 
     pub fn defaultTermioEnv(self: *const Surface) !std.process.Environ.Map {
         _ = self;
+        return try newTermioEnv();
+    }
+
+    fn newTermioEnv() !std.process.Environ.Map {
         var env = try global.environMap();
         errdefer env.deinit();
 
@@ -2115,6 +2128,77 @@ pub const CAPI = struct {
         ) orelse return false;
         if (c_flags) |ptr| ptr.* = flags.cval();
         return true;
+    }
+
+    // ghostty_launch_s
+    //
+    // What a surface runs. The arrays are null-terminated.
+    const Launch = extern struct {
+        argv: [*:null]const ?[*:0]const u8,
+        env: [*:null]const ?[*:0]const u8,
+        working_directory: ?[*:0]const u8,
+        input: [*]const u8,
+        input_len: usize,
+        wait_after_command: bool,
+
+        /// The struct together with the memory that it points to.
+        const Owned = struct {
+            launch: Launch,
+            arena: std.heap.ArenaAllocator,
+        };
+
+        fn create(app: *App, opts: Surface.Options) !*const Launch {
+            var config = try Surface.newConfig(app, opts);
+            defer config.deinit();
+
+            const core_app = app.core_app;
+            const owned = try core_app.alloc.create(Owned);
+            errdefer core_app.alloc.destroy(owned);
+            owned.arena = .init(core_app.alloc);
+            errdefer owned.arena.deinit();
+            const arena = owned.arena.allocator();
+
+            const launch: CoreSurface.Launch = try .init(
+                arena,
+                &config,
+                core_app,
+                Surface.newTermioEnv(),
+            );
+            const argv = try arena.allocSentinel(?[*:0]const u8, launch.args.len, null);
+            for (launch.args, argv) |arg, *dst| dst.* = arg.ptr;
+
+            owned.launch = .{
+                .argv = argv.ptr,
+                .env = launch.env.ptr,
+                .working_directory = if (launch.working_directory) |v| v.ptr else null,
+                .input = launch.input.ptr,
+                .input_len = launch.input.len,
+                .wait_after_command = launch.wait_after_command,
+            };
+            return &owned.launch;
+        }
+
+        fn destroy(self: *const Launch) void {
+            const owned: *Owned = @alignCast(@constCast(@fieldParentPtr("launch", self)));
+            const alloc = owned.arena.child_allocator;
+            owned.arena.deinit();
+            alloc.destroy(owned);
+        }
+    };
+
+    /// Get what a surface with the given options would run.
+    export fn ghostty_launch_new(
+        app: *App,
+        opts: *const apprt.Surface.Options,
+    ) ?*const Launch {
+        return Launch.create(app, opts.*) catch |err| {
+            log.err("error getting launch err={}", .{err});
+            return null;
+        };
+    }
+
+    export fn ghostty_launch_free(launch: *const Launch) void {
+        launch.destroy();
     }
 
     /// Process output of the external pty of a surface. All of it has been
