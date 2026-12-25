@@ -6,7 +6,8 @@
 //!     backends and mailboxes (defined below).
 //!   - Backend - Responsible for the actual physical IO. For example, one
 //!     implementation creates a subprocess, allocates and assigns a pty,
-//!     and sets up a read thread on the pty.
+//!     and sets up a read thread on the pty. Another one leaves all of that
+//!     to another process and only exchanges bytes with it.
 //!   - Mailbox - Responsible for storing/dispensing event messages to
 //!     the backend. This exists separately from backends because termio
 //!     is built to be both single and multi-threaded.
@@ -23,6 +24,7 @@ const message = @import("termio/message.zig");
 pub const backend = @import("termio/backend.zig");
 pub const mailbox = @import("termio/mailbox.zig");
 pub const Exec = @import("termio/Exec.zig");
+pub const External = @import("termio/External.zig");
 pub const Options = @import("termio/Options.zig");
 pub const Termio = @import("termio/Termio.zig");
 pub const Thread = @import("termio/Thread.zig");

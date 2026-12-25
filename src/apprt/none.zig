@@ -6,6 +6,9 @@ const apprt = @import("../apprt.zig");
 pub const resourcesDir = internal_os.resourcesDir;
 
 pub const App = struct {
+    /// Does nothing as there is no event loop to wake up.
+    pub fn wakeup(_: *App) void {}
+
     /// Always return false as there is no apprt to communicate with.
     pub fn performIpc(
         _: Allocator,

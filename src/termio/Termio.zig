@@ -325,12 +325,20 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
         .clipboard_write_limit = opts.config.clipboard_write_limit,
         .enquiry_response = opts.config.enquiry_response,
         .xt_checksum_report = opts.config.xt_checksum_report,
+        .replies = switch (backend) {
+            .exec => true,
+            .external => false,
+        },
     };
 
-    const thread_enter_state = try ThreadEnterState.create(
-        alloc,
-        opts.full_config,
-    );
+    const thread_enter_state: ?*ThreadEnterState = switch (backend) {
+        .exec => try .create(alloc, opts.full_config),
+
+        // The input is typed once, after the command starts. An external
+        // command is started elsewhere and may have been running for a
+        // while by the time that a surface attaches to it.
+        .external => null,
+    };
 
     self.* = .{
         .alloc = alloc,
@@ -552,8 +560,12 @@ pub fn resize(
             },
         );
 
-        // If we have size reporting enabled we need to send a report.
-        if (self.terminal.modes.get(.in_band_size_reports)) {
+        // If we have size reporting enabled we need to send a report. This
+        // is up to the side that replies, since the report has to match the
+        // size of the pty.
+        if (self.terminal_stream.handler.replies and
+            self.terminal.modes.get(.in_band_size_reports))
+        {
             try self.sizeReportLocked(td, .mode_2048);
         }
     }
@@ -857,4 +869,229 @@ pub const ThreadData = struct {
 /// not available on a particular platform.
 pub fn getProcessInfo(self: *Termio, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
     return self.backend.getProcessInfo(info);
+}
+
+/// A Termio with an external backend and without any threads. The messages
+/// that would go to the threads stay in the mailboxes until they are taken.
+const TestExternal = struct {
+    const testing = std.testing;
+    const App = @import("../App.zig");
+
+    app: apprt.App,
+    app_mailbox: *App.Mailbox.Queue,
+    renderer_mailbox: *renderer.Thread.Mailbox,
+    renderer_wakeup: xev.Async,
+    renderer_mutex: std.Io.Mutex,
+    renderer_state: renderer.State,
+    config: configpkg.Config,
+    io: Termio,
+    thread_data: ThreadData,
+
+    /// Everything that was written to the pty.
+    written: std.ArrayList(u8),
+
+    /// The last size that the pty was resized to.
+    resized: ?renderer.GridSize,
+
+    fn create(config_fn: ?*const fn (*configpkg.Config) anyerror!void) !*TestExternal {
+        const alloc = testing.allocator;
+        const self = try alloc.create(TestExternal);
+        errdefer alloc.destroy(self);
+        self.app = .{};
+        self.written = .empty;
+        self.resized = null;
+
+        self.config = try .default(alloc);
+        errdefer self.config.deinit();
+        if (config_fn) |func| try func(&self.config);
+
+        self.app_mailbox = try .create(alloc);
+        errdefer self.app_mailbox.destroy(alloc);
+        self.renderer_mailbox = try .create(alloc);
+        errdefer self.renderer_mailbox.destroy(alloc);
+        self.renderer_wakeup = try .init();
+        errdefer self.renderer_wakeup.deinit();
+        self.renderer_mutex = .init;
+        self.renderer_state = .{
+            .mutex = &self.renderer_mutex,
+            .terminal = &self.io.terminal,
+        };
+
+        var mailbox: termio.Mailbox = try .initSPSC(alloc);
+        errdefer mailbox.deinit(alloc);
+        var derived: DerivedConfig = try .init(alloc, &self.config);
+        errdefer derived.deinit();
+        try self.io.init(alloc, .{
+            .size = testSize(20, 5),
+            .full_config = &self.config,
+            .config = derived,
+            .backend = .{ .external = .init(.{
+                .userdata = self,
+                .write = write,
+                .resize = resizePty,
+            }) },
+            .mailbox = mailbox,
+            .renderer_state = &self.renderer_state,
+            .renderer_wakeup = self.renderer_wakeup,
+            .renderer_mailbox = self.renderer_mailbox,
+            .surface_mailbox = .{
+                .surface = undefined,
+                .app = .{ .rt_app = &self.app, .mailbox = self.app_mailbox },
+            },
+        });
+        self.thread_data = .{
+            .alloc = alloc,
+            .loop = undefined,
+            .renderer_state = &self.renderer_state,
+            .surface_mailbox = self.io.surface_mailbox,
+            .mailbox = &self.io.mailbox,
+            .backend = .{ .external = {} },
+        };
+        return self;
+    }
+
+    fn destroy(self: *TestExternal) void {
+        const alloc = testing.allocator;
+        self.io.deinit();
+        self.renderer_wakeup.deinit();
+        self.renderer_mailbox.destroy(alloc);
+        self.app_mailbox.destroy(alloc);
+        self.config.deinit();
+        self.written.deinit(alloc);
+        alloc.destroy(self);
+    }
+
+    fn testSize(columns: u32, rows: u32) renderer.Size {
+        return .{
+            .screen = .{ .width = columns * 10, .height = rows * 20 },
+            .cell = .{ .width = 10, .height = 20 },
+            .padding = .{},
+        };
+    }
+
+    fn write(ud: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
+        const self: *TestExternal = @ptrCast(@alignCast(ud.?));
+        self.written.appendSlice(testing.allocator, ptr[0..len]) catch @panic("OOM");
+    }
+
+    fn resizePty(ud: ?*anyopaque, columns: u16, rows: u16, _: u32, _: u32) callconv(.c) void {
+        const self: *TestExternal = @ptrCast(@alignCast(ud.?));
+        self.resized = .{ .columns = columns, .rows = rows };
+    }
+
+    /// Handle the messages that can write to the pty as the IO thread does
+    /// and expect them to write exactly the given bytes.
+    fn expectWritten(self: *TestExternal, expected: []const u8) !void {
+        const td = &self.thread_data;
+        while (self.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .color_scheme_report => |v| try self.io.colorSchemeReport(td, v.force),
+                .visibility_report => |v| try self.io.visibilityReport(td, v.visible, v.force),
+                .size_report => |v| try self.io.sizeReport(td, v),
+                .focused => |v| try self.io.focusGained(td, v),
+                .write_small => |v| try self.io.queueWrite(td, v.data[0..v.len], false),
+                .write_stable => |v| try self.io.queueWrite(td, v, false),
+                .write_alloc => |v| try self.io.queueWrite(td, v.data, false),
+                else => {},
+            }
+        }
+
+        try testing.expectEqualStrings(expected, self.written.items);
+        self.written.clearRetainingCapacity();
+    }
+
+    /// Take the oldest message to the surface.
+    fn surfaceMessage(self: *TestExternal) ?apprt.surface.Message {
+        const msg = self.app_mailbox.pop(global.io()) orelse return null;
+        return msg.surface_message.message;
+    }
+
+    fn expectScreen(self: *TestExternal, expected: []const u8) !void {
+        const actual = try self.io.terminal.plainString(testing.allocator);
+        defer testing.allocator.free(actual);
+        try testing.expectEqualStrings(expected, actual);
+    }
+};
+
+test "external: output is not replied to" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    // DA1, DA2, DSR, CPR, DECRQM, XTVERSION, XTWINOPS including the title,
+    // color scheme and visibility queries, DECRQSS, XTGETTCAP, Kitty
+    // keyboard, OSC 4, 10, and 21, and Kitty graphics.
+    t.io.processOutput("a" ++
+        "\x1B[c" ++ "\x1B[>c" ++ "\x1B[5n" ++ "\x1B[6n" ++ "\x1B[?6n" ++
+        "\x1B[?2026$p" ++ "\x1B[>q" ++ "\x1B[14t" ++ "\x1B[18t" ++ "\x1B[21t" ++
+        "\x1B[?996n" ++ "\x1B[?998n" ++ "\x1BP$qm\x1B\\" ++ "\x1BP+q544E\x1B\\" ++
+        "\x1B[?u" ++ "\x1B]4;1;?\x1B\\" ++ "\x1B]10;?\x1B\\" ++
+        "\x1B]21;foreground=?\x1B\\" ++ "\x1B_Gi=1,a=q,s=1,v=1,f=24;AAAA\x1B\\" ++
+        "b");
+    try t.expectScreen("ab");
+    try t.expectWritten("");
+    try std.testing.expect(t.surfaceMessage() == null);
+
+    // Enabling these modes sends a report immediately. The other side sends
+    // the ones that it knows the answer to.
+    t.io.processOutput("\x1B[?2048h" ++ "\x1B[?2033h");
+    try t.expectWritten("");
+    t.io.processOutput("\x1B[?1004h");
+    try t.expectWritten("\x1B[I");
+}
+
+test "external: clipboard requests are replied to" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    t.io.processOutput("\x1B]52;c;?\x1B\\");
+    try std.testing.expectEqual(apprt.Clipboard.standard, t.surfaceMessage().?.clipboard_read);
+
+    // An invalid write is answered before it reaches the surface.
+    t.io.processOutput("\x1B]5522;type=write:id=a\x1B\\" ++
+        "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;!\x1B\\");
+    try t.expectWritten("\x1B]5522;type=write:status=EINVAL:id=a\x1B\\");
+}
+
+test "external: changes of the surface are reported" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    const td = &t.thread_data;
+
+    try t.io.focusGained(td, false);
+    try t.io.visibilityReport(td, false, false);
+    try t.io.colorSchemeReport(td, false);
+    try t.expectWritten("");
+
+    t.io.processOutput("\x1B[?1004h" ++ "\x1B[?2033h" ++ "\x1B[?2031h");
+    try t.expectWritten("\x1B[I");
+    try t.io.focusGained(td, false);
+    try t.io.visibilityReport(td, false, false);
+    try t.io.colorSchemeReport(td, false);
+    try t.expectWritten("\x1B[O" ++ "\x1B[?999;2n" ++ "\x1B[?997;2n");
+}
+
+test "external: resize" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    // The owner of the pty sends the in-band report.
+    t.io.processOutput("\x1B[?2048h");
+    try t.io.resize(&t.thread_data, TestExternal.testSize(30, 6));
+    try std.testing.expectEqual(renderer.GridSize{ .columns = 30, .rows = 6 }, t.resized.?);
+    try std.testing.expectEqual(30, t.io.terminal.cols);
+    try std.testing.expectEqual(6, t.io.terminal.rows);
+    try t.expectWritten("");
+}
+
+test "external: configured input is not sent" {
+    const t: *TestExternal = try .create(&struct {
+        fn func(config: *configpkg.Config) !void {
+            try config.input.parseCLI(config.arenaAlloc(), "raw:hello");
+        }
+    }.func);
+    defer t.destroy();
+
+    try std.testing.expectEqual(1, t.config.input.list.items.len);
+    try std.testing.expect(t.io.thread_enter_state == null);
 }

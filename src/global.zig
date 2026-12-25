@@ -334,8 +334,10 @@ pub fn args() std.process.Args {
 /// (saves allocation of the temporary directory where you can get at global
 /// state).
 ///
-/// Asserts that the global state is initialized.
+/// Asserts that the global state is initialized when not running as a test.
 pub fn tmpDirPath() []const u8 {
+    if (builtin.is_test) return "/tmp";
+
     return state.?.tmp_dir_path.?;
 }
 

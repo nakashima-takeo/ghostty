@@ -16,6 +16,7 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
+const termio = @import("../termio.zig");
 const CoreApp = @import("../App.zig");
 const CoreInspector = @import("../inspector/main.zig").Inspector;
 const CoreSurface = @import("../Surface.zig");
@@ -458,6 +459,9 @@ pub const Surface = struct {
     /// that getTitle works without the implementer needing to save it.
     title: ?[:0]const u8 = null,
 
+    /// Set if the pty of this surface belongs to another process.
+    external: ?termio.External.Config = null,
+
     /// Surface initialization options.
     pub const Options = extern struct {
         /// The platform that this surface is being initialized for and
@@ -499,6 +503,10 @@ pub const Surface = struct {
 
         /// Context for the new surface
         context: apprt.surface.NewSurfaceContext = .window,
+
+        /// If set, the surface doesn't start a command and uses a pty that
+        /// belongs to another process instead.
+        external: ?*const termio.External.Config.C = null,
     };
 
     pub fn init(self: *Surface, app: *App, opts: Options) !void {
@@ -513,6 +521,7 @@ pub const Surface = struct {
             },
             .size = .{ .width = 800, .height = 600 },
             .cursor_pos = .{ .x = -1, .y = -1 },
+            .external = if (opts.external) |v| try v.config() else null,
         };
 
         // Add ourselves to the list of surfaces on the app.
@@ -1241,6 +1250,10 @@ pub const Surface = struct {
         }
 
         return env;
+    }
+
+    pub fn termioExternal(self: *const Surface) ?termio.External.Config {
+        return self.external;
     }
 
     /// The cursor position from the host directly is in screen coordinates but
@@ -2102,6 +2115,35 @@ pub const CAPI = struct {
         ) orelse return false;
         if (c_flags) |ptr| ptr.* = flags.cval();
         return true;
+    }
+
+    /// Process output of the external pty of a surface. All of it has been
+    /// applied to the terminal by the time that this returns.
+    export fn ghostty_surface_process_output(
+        surface: *Surface,
+        ptr: [*]const u8,
+        len: usize,
+    ) void {
+        const core_surface = &surface.core_surface;
+        core_surface.io.processOutput(ptr[0..len]);
+
+        // The caller calls this in a loop while there is output, which
+        // starves the renderer unless we give it a turn.
+        core_surface.renderer_state.yieldToDemand(global.io());
+    }
+
+    /// Set whether the program on the external pty of a surface is reading
+    /// a password.
+    export fn ghostty_surface_set_password_input(
+        surface: *Surface,
+        v: bool,
+    ) void {
+        // We must block on this because the balanced true/false state
+        // of this is critical to apprt behavior.
+        _ = surface.core_surface.io.surface_mailbox.push(
+            .{ .password_input = v },
+            .{ .forever = {} },
+        );
     }
 
     /// Send raw text to the terminal. This is treated like a paste

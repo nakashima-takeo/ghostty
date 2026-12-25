@@ -59,6 +59,15 @@ pub const StreamHandler = struct {
     /// and XTCHECKSUM may change how it's calculated.
     xt_checksum_report: bool,
 
+    /// Whether to reply to what the program asks for. This is false if
+    /// another terminal reads the same output and replies to it, in which
+    /// case our reply would be read as input. Clipboard requests are an
+    /// exception, since only the side with the surface has a clipboard.
+    ///
+    /// This doesn't affect what the program is told about changes to the
+    /// surface, such as its focus, since the other side can't see those.
+    replies: bool,
+
     //---------------------------------------------------------------
     // Internal state
 
@@ -149,8 +158,46 @@ pub const StreamHandler = struct {
     }
 
     inline fn messageWriter(self: *StreamHandler, msg: termio.Message) void {
+        if (!self.replies and isReply(msg)) return msg.deinit();
+        self.messageWriterAlways(msg);
+    }
+
+    /// Send a message even if it's a reply and we don't send those.
+    inline fn messageWriterAlways(self: *StreamHandler, msg: termio.Message) void {
         self.termio_mailbox.send(msg, self.renderer_state.mutex);
         self.termio_messaged = true;
+    }
+
+    /// Whether handling the message replies to the program. There is no
+    /// else prong so that new messages have to be considered.
+    fn isReply(msg: termio.Message) bool {
+        return switch (msg) {
+            .color_scheme_report,
+            .visibility_report,
+            .size_report,
+            .write_small,
+            .write_stable,
+            .write_alloc,
+            => true,
+
+            // Enabling focus events reports the current focus, but the other
+            // side doesn't know it.
+            .focused => false,
+
+            .crash,
+            .change_config,
+            .inspector,
+            .resize,
+            .clear_screen,
+            .scroll_viewport,
+            .selection_scroll,
+            .jump_to_prompt,
+            .start_synchronized_output,
+            .linefeed_mode,
+            .kitty_clipboard_grant_read,
+            .kitty_clipboard_grant_write,
+            => false,
+        };
     }
 
     /// Send a renderer message and unlock the renderer state mutex
@@ -1457,7 +1504,7 @@ pub const StreamHandler = struct {
             .id = id,
             .terminator = terminator,
         }).encode(&stream.writer);
-        self.messageWriter(.{ .write_alloc = .{
+        self.messageWriterAlways(.{ .write_alloc = .{
             .alloc = self.alloc,
             .data = try stream.toOwnedSlice(),
         } });
@@ -1847,7 +1894,8 @@ pub const StreamHandler = struct {
             .csi_16_t => self.messageWriter(.{ .size_report = .csi_16_t }),
             .csi_18_t => self.messageWriter(.{ .size_report = .csi_18_t }),
             .csi_19_t => self.messageWriter(.{ .size_report = .csi_19_t }),
-            .csi_21_t => self.surfaceMessageWriter(.{ .report_title = .csi_21_t }),
+            // The surface writes this reply, so messageWriter never sees it.
+            .csi_21_t => if (self.replies) self.surfaceMessageWriter(.{ .report_title = .csi_21_t }),
         }
     }
 

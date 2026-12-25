@@ -505,6 +505,39 @@ typedef enum {
   GHOSTTY_SURFACE_CONTEXT_SPLIT = 2,
 } ghostty_surface_context_e;
 
+typedef void (*ghostty_surface_external_write_cb)(void*, const char*, uintptr_t);
+typedef void (*ghostty_surface_external_resize_cb)(void*,
+                                                   uint16_t,
+                                                   uint16_t,
+                                                   uint32_t,
+                                                   uint32_t);
+
+// Connects a surface to a pty that belongs to another process. The surface
+// draws the output it is given and encodes input, but starts no command.
+//
+// The owner of the pty must keep its own copy of the terminal, for example
+// with libghostty-vt, and reply to the queries in the output. The surface
+// replies to none of them, except for clipboard requests (OSC 52 and
+// OSC 5522). It reports changes of its own focus, visibility, and color
+// scheme.
+//
+// All callbacks are required, otherwise ghostty_surface_new fails. The
+// struct is copied, but userdata must outlive the surface.
+//
+// The callbacks are called on a thread of the surface, possibly while it
+// holds locks. They must copy what they need and return, without calling any
+// function of the surface and without waiting for the pty.
+typedef struct {
+  void* userdata;
+
+  // Write encoded input to the pty.
+  ghostty_surface_external_write_cb write_cb;
+
+  // Resize the pty. The arguments are the columns, the rows, and the width
+  // and height of the grid in pixels.
+  ghostty_surface_external_resize_cb resize_cb;
+} ghostty_surface_external_s;
+
 typedef struct {
   ghostty_platform_e platform_tag;
   ghostty_platform_u platform;
@@ -518,6 +551,9 @@ typedef struct {
   const char* initial_input;
   bool wait_after_command;
   ghostty_surface_context_e context;
+
+  // If set, the surface doesn't start a command. NULL by default.
+  const ghostty_surface_external_s* external;
 } ghostty_surface_config_s;
 
 typedef struct {
@@ -1240,6 +1276,21 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
                                               ghostty_selection_s,
                                               ghostty_text_s*);
 GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+
+// External pty APIs, for surfaces that have ghostty_surface_external_s set.
+//
+// Call these in the order in which things happen on the pty, one at a time,
+// and never from the thread that calls ghostty_app_tick: they may wait for it
+// to handle earlier notifications. Stop calling them before freeing the
+// surface.
+
+// Process output of the pty. All of it has been applied to the terminal by
+// the time that this returns.
+GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, uintptr_t);
+
+// Set whether the program is reading a password, which changes the cursor.
+// This is usually the case if the pty is in canonical mode without echo.
+GHOSTTY_API void ghostty_surface_set_password_input(ghostty_surface_t, bool);
 
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
