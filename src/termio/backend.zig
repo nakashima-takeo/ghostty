@@ -83,6 +83,15 @@ pub const Backend = union(Kind) {
         }
     }
 
+    /// Called when the user cleared the screen, with the renderer state
+    /// lock held.
+    pub fn clearScreen(self: *Backend) void {
+        switch (self.*) {
+            .exec => {},
+            .external => |*external| external.clearScreen(),
+        }
+    }
+
     pub fn queueWrite(
         self: *Backend,
         alloc: Allocator,

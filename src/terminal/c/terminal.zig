@@ -1857,6 +1857,11 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
     if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
 }
 
+pub fn clear_screen(terminal_: Terminal) callconv(lib.calling_conv) void {
+    const wrapper = terminal_ orelse return;
+    _ = wrapper.terminal.clearScreen(true);
+}
+
 /// C: GhosttyKittyGraphics
 pub const KittyGraphics = kitty_gfx_c.KittyGraphics;
 
@@ -3210,6 +3215,36 @@ test "reset" {
     const str = try t.?.terminal.plainString(testing.allocator);
     defer testing.allocator.free(str);
     try testing.expectEqualStrings("", str);
+}
+
+test "clear_screen" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        10,
+        3,
+    ));
+    defer free(t);
+
+    // Fill the scrollback and leave a sequence unfinished. The clear must
+    // not disturb it.
+    const input = "1\r\n2\r\n3\r\n4\r\n5\x1B[";
+    vt_write(t, input, input.len);
+    clear_screen(t);
+    vt_write(t, "1mb", 3);
+
+    const str = try t.?.terminal.plainString(testing.allocator);
+    defer testing.allocator.free(str);
+    try testing.expectEqualStrings("5b", str);
+
+    var rows: usize = undefined;
+    try testing.expectEqual(Result.success, get(t, .scrollback_rows, @ptrCast(&rows)));
+    try testing.expectEqual(0, rows);
+}
+
+test "clear_screen null" {
+    clear_screen(null);
 }
 
 test "reset null" {

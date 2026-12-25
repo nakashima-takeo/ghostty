@@ -3262,6 +3262,31 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
 GHOSTTY_API void ghostty_terminal_reset(GhosttyTerminal terminal);
 
 /**
+ * Clear the screen and scrollback the way Ghostty does for Cmd+K.
+ *
+ * This is a clear by the user rather than by the program, so the program
+ * doesn't know about it:
+ *
+ *   - On the alternate screen, this does nothing.
+ *   - If the cursor is at a prompt (see OSC 133), everything is cleared,
+ *     including the prompt. Send a form feed (0x0C) to the program so that
+ *     the shell repaints it.
+ *   - Otherwise, everything above the cursor and all Kitty graphics images
+ *     are cleared.
+ *
+ * Unlike writing the equivalent sequences with ghostty_terminal_vt_write(),
+ * this is safe while the program is in the middle of a sequence.
+ *
+ * If another terminal with a copy of the same screen already sent the form
+ * feed, don't send a second one.
+ *
+ * @param terminal The terminal handle (may be NULL, in which case this is a no-op)
+ *
+ * @ingroup terminal
+ */
+GHOSTTY_API void ghostty_terminal_clear_screen(GhosttyTerminal terminal);
+
+/**
  * Resize the terminal to the given dimensions.
  *
  * Changes the number of columns and rows in the terminal. The primary

@@ -619,54 +619,17 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
-        // If we're on the alternate screen, we do not clear. Since this is an
-        // emulator-level screen clear, this messes up the running programs
-        // knowledge of where the cursor is and causes rendering issues. So,
-        // for alt screen, we do nothing.
-        if (self.terminal.screens.active_key == .alternate) return;
+        const result = self.terminal.clearScreen(history);
+        if (result == .ignored) return;
 
-        // Clear our selection
-        self.terminal.screens.active.clearSelection();
+        // The backend may keep a copy of the terminal.
+        self.backend.clearScreen();
 
-        // If we're not at a prompt, we just delete above the cursor.
-        if (!self.terminal.cursorIsAtPrompt()) {
-            // Clear our scrollback
-            if (history) self.terminal.eraseDisplay(.scrollback, false);
-
-            if (self.terminal.screens.active.cursor.y > 0) {
-                self.terminal.screens.active.eraseActive(
-                    self.terminal.screens.active.cursor.y - 1,
-                );
-            }
-
-            // Clear all Kitty graphics state for this screen. This copies
-            // Kitty's behavior when Cmd+K deletes all Kitty graphics. I
-            // didn't spend time researching whether it only deletes Kitty
-            // graphics that are placed above the cursor or if it deletes
-            // all of them. We delete all of them for now but if this behavior
-            // isn't fully correct we should fix this later.
-            self.terminal.screens.active.kitty_images.delete(
-                self.terminal.io(),
-                self.terminal.screens.active.alloc,
-                &self.terminal,
-                .{ .all = true },
-            );
-
-            return;
-        }
-
-        // At a prompt, we want to first fully clear the screen, and then after
-        // send a FF (0x0C) to the shell so that it can repaint the screen.
-        //
-        // Here a complete erase scrolls the screen into the scrollback
-        // rather than erasing it (see Terminal.eraseDisplay), so the
-        // scrollback must be erased after the screen. Erasing it first
-        // would leave the screen behind in the scrollback.
-        self.terminal.eraseDisplay(.complete, false);
-        if (history) self.terminal.eraseDisplay(.scrollback, false);
+        if (result != .prompt) return;
     }
 
-    // If we reached here it means we're at a prompt, so we send a form-feed.
+    // If we reached here it means we're at a prompt, so we send a FF (0x0C)
+    // to the shell so that it can repaint the screen.
     try self.queueWrite(td, &[_]u8{0x0C}, false);
 }
 
@@ -893,6 +856,9 @@ const TestExternal = struct {
     /// The last size that the pty was resized to.
     resized: ?renderer.GridSize,
 
+    /// The number of times that the user cleared the screen.
+    cleared: usize,
+
     fn create(config_fn: ?*const fn (*configpkg.Config) anyerror!void) !*TestExternal {
         const alloc = testing.allocator;
         const self = try alloc.create(TestExternal);
@@ -900,6 +866,7 @@ const TestExternal = struct {
         self.app = .{};
         self.written = .empty;
         self.resized = null;
+        self.cleared = 0;
 
         self.config = try .default(alloc);
         errdefer self.config.deinit();
@@ -929,6 +896,7 @@ const TestExternal = struct {
                 .userdata = self,
                 .write = write,
                 .resize = resizePty,
+                .clear = clear,
             }) },
             .mailbox = mailbox,
             .renderer_state = &self.renderer_state,
@@ -977,6 +945,11 @@ const TestExternal = struct {
     fn resizePty(ud: ?*anyopaque, columns: u16, rows: u16, _: u32, _: u32) callconv(.c) void {
         const self: *TestExternal = @ptrCast(@alignCast(ud.?));
         self.resized = .{ .columns = columns, .rows = rows };
+    }
+
+    fn clear(ud: ?*anyopaque) callconv(.c) void {
+        const self: *TestExternal = @ptrCast(@alignCast(ud.?));
+        self.cleared += 1;
     }
 
     /// Handle the messages that can write to the pty as the IO thread does
@@ -1082,6 +1055,31 @@ test "external: resize" {
     try std.testing.expectEqual(30, t.io.terminal.cols);
     try std.testing.expectEqual(6, t.io.terminal.rows);
     try t.expectWritten("");
+}
+
+test "external: clear screen" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+    const td = &t.thread_data;
+
+    t.io.processOutput("1\r\n2");
+    try t.io.clearScreen(td, true);
+    try t.expectScreen("2");
+    try std.testing.expectEqual(1, t.cleared);
+    try t.expectWritten("");
+
+    // At a prompt, the shell is asked to repaint it.
+    t.io.processOutput("\r\n\x1B]133;A\x1B\\$ \x1B]133;B\x1B\\");
+    try t.io.clearScreen(td, true);
+    try t.expectScreen("");
+    try std.testing.expectEqual(2, t.cleared);
+    try t.expectWritten("\x0C");
+
+    // The alternate screen isn't cleared, so there's nothing to tell.
+    t.io.processOutput("\x1B[?1049ha");
+    try t.io.clearScreen(td, true);
+    try t.expectScreen("a");
+    try std.testing.expectEqual(2, t.cleared);
 }
 
 test "external: configured input is not sent" {

@@ -36,6 +36,10 @@ pub const Config = struct {
         height_px: u32,
     ) callconv(.c) void,
 
+    /// The user cleared the screen and the scrollback, so the owner of the
+    /// pty must call `Terminal.clearScreen` on its copy of the terminal.
+    clear: *const fn (userdata: ?*anyopaque) callconv(.c) void,
+
     /// The C representation. A callback can only be missing here, so that
     /// forgetting one is an error rather than a call to a null pointer.
     ///
@@ -44,12 +48,14 @@ pub const Config = struct {
         userdata: ?*anyopaque = null,
         write_cb: ?@FieldType(Config, "write") = null,
         resize_cb: ?@FieldType(Config, "resize") = null,
+        clear_cb: ?@FieldType(Config, "clear") = null,
 
         pub fn config(self: C) error{MissingCallback}!Config {
             return .{
                 .userdata = self.userdata,
                 .write = self.write_cb orelse return error.MissingCallback,
                 .resize = self.resize_cb orelse return error.MissingCallback,
+                .clear = self.clear_cb orelse return error.MissingCallback,
             };
         }
     };
@@ -78,6 +84,10 @@ pub fn resize(
         screen_size.width,
         screen_size.height,
     );
+}
+
+pub fn clearScreen(self: *External) void {
+    self.config.clear(self.config.userdata);
 }
 
 pub fn queueWrite(self: *External, data: []const u8, linefeed: bool) void {
@@ -116,6 +126,7 @@ const TestWriter = struct {
             .userdata = self,
             .write = TestWriter.write,
             .resize = undefined,
+            .clear = undefined,
         });
     }
 
@@ -146,10 +157,13 @@ test "C config requires all callbacks" {
     const Callbacks = struct {
         fn write(_: ?*anyopaque, _: [*]const u8, _: usize) callconv(.c) void {}
         fn resize(_: ?*anyopaque, _: u16, _: u16, _: u32, _: u32) callconv(.c) void {}
+        fn clear(_: ?*anyopaque) callconv(.c) void {}
     };
 
     var c: Config.C = .{ .write_cb = Callbacks.write };
     try testing.expectError(error.MissingCallback, c.config());
     c.resize_cb = Callbacks.resize;
+    try testing.expectError(error.MissingCallback, c.config());
+    c.clear_cb = Callbacks.clear;
     _ = try c.config();
 }

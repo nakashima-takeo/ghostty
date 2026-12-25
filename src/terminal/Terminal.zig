@@ -3688,6 +3688,72 @@ pub fn eraseLine(
     );
 }
 
+/// The result of `clearScreen`.
+pub const ClearScreen = enum {
+    /// Nothing was cleared because the alternate screen is active.
+    ignored,
+
+    /// Everything above the cursor was cleared.
+    above_cursor,
+
+    /// Everything was cleared, including the prompt that the cursor is at.
+    /// The shell doesn't know this, so the caller should send it a form
+    /// feed (0x0C) so that it repaints the prompt.
+    prompt,
+};
+
+/// Clear the screen for the user, as opposed to for the program. If
+/// `history` is true then the scrollback is cleared as well.
+pub fn clearScreen(self: *Terminal, history: bool) ClearScreen {
+    // If we're on the alternate screen, we do not clear. Since this is an
+    // emulator-level screen clear, this messes up the running programs
+    // knowledge of where the cursor is and causes rendering issues. So,
+    // for alt screen, we do nothing.
+    if (self.screens.active_key == .alternate) return .ignored;
+
+    // Clear our selection
+    self.screens.active.clearSelection();
+
+    // If we're not at a prompt, we just delete above the cursor.
+    if (!self.cursorIsAtPrompt()) {
+        // Clear our scrollback
+        if (history) self.eraseDisplay(.scrollback, false);
+
+        if (self.screens.active.cursor.y > 0) {
+            self.screens.active.eraseActive(
+                self.screens.active.cursor.y - 1,
+            );
+        }
+
+        // Clear all Kitty graphics state for this screen. This copies
+        // Kitty's behavior when Cmd+K deletes all Kitty graphics. I
+        // didn't spend time researching whether it only deletes Kitty
+        // graphics that are placed above the cursor or if it deletes
+        // all of them. We delete all of them for now but if this behavior
+        // isn't fully correct we should fix this later.
+        if (comptime build_options.kitty_graphics) {
+            self.screens.active.kitty_images.delete(
+                self.io(),
+                self.screens.active.alloc,
+                self,
+                .{ .all = true },
+            );
+        }
+
+        return .above_cursor;
+    }
+
+    // At a prompt, we want to fully clear the screen.
+    //
+    // Here a complete erase scrolls the screen into the scrollback
+    // rather than erasing it (see eraseDisplay), so the scrollback must be
+    // erased after the screen. Erasing it first would leave the screen
+    // behind in the scrollback.
+    self.eraseDisplay(.complete, false);
+    if (history) self.eraseDisplay(.scrollback, false);
+    return .prompt;
+}
+
 /// Erase the display.
 pub fn eraseDisplay(
     self: *Terminal,
@@ -17507,6 +17573,60 @@ test "Terminal: deleteLines blank row does not retain semantic prompt" {
         try testing.expect(!rac.row.wrap);
         try testing.expect(!rac.row.wrap_continuation);
         try testing.expectEqual(.none, rac.row.semantic_prompt);
+    }
+}
+
+test "Terminal: clearScreen above the cursor" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(alloc);
+
+    // One row is in the scrollback and a program is still printing.
+    try t.printString("1\n2\n3\n4");
+    try testing.expectEqual(4, t.screens.active.pages.total_rows);
+
+    try testing.expectEqual(.above_cursor, t.clearScreen(true));
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("4", str);
+    }
+    try testing.expectEqual(3, t.screens.active.pages.total_rows);
+    try testing.expectEqual(0, t.screens.active.cursor.y);
+}
+
+test "Terminal: clearScreen at a prompt" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(alloc);
+
+    try t.printString("1\n2\n3\n");
+    try t.semanticPrompt(.init(.fresh_line_new_prompt));
+    try t.printString("$ ");
+    try testing.expect(t.cursorIsAtPrompt());
+
+    // The prompt is cleared too, and doesn't end up in the scrollback.
+    try testing.expectEqual(.prompt, t.clearScreen(true));
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("", str);
+    }
+    try testing.expectEqual(3, t.screens.active.pages.total_rows);
+}
+
+test "Terminal: clearScreen alternate screen" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.printString("1\n2");
+    try testing.expectEqual(.ignored, t.clearScreen(true));
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("1\n2", str);
     }
 }
 
