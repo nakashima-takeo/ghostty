@@ -261,6 +261,15 @@ pub const TerminalSearch = struct {
     ) void {
         const alloc = self.alloc;
 
+        // The pages of another screen may look like the ones that we have
+        // searched, since both their addresses and serials can be reused.
+        if (t.screens.active_key != self.active_key or
+            self.screen_generations.get(t.screens.active_key) !=
+                t.screens.generation(t.screens.active_key))
+        {
+            self.viewport.reset();
+        }
+
         // Update our active screen
         if (t.screens.active_key != self.active_key) {
             self.active_key = t.screens.active_key;
@@ -522,6 +531,29 @@ test "viewport matches are cached until the next feed" {
     stream.nextSlice("\r\nFizz");
     search.feed(&t, true);
     try testing.expectEqual(3, (try search.viewportMatches()).len);
+}
+
+test "viewport matches of a replaced screen are dropped" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t: Terminal = try .init(io, alloc, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(alloc);
+
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("Fizz\r\nBuzz");
+
+    var search: TerminalSearch = try .init(alloc, "Fizz");
+    defer search.deinit(&t);
+    search.feed(&t, true);
+    try testing.expectEqual(1, (try search.viewportMatches()).len);
+
+    // Replace the contents but keep the page, which is what it looks like
+    // if a new screen happens to get the memory of the replaced one.
+    stream.nextSlice("\x1B[2J\x1B[HBuzz\r\nBuzz");
+    t.screens.supersede(&t.screens);
+    search.feed(&t, false);
+    try testing.expectEqual(0, (try search.viewportMatches()).len);
 }
 
 test "tick after the terminal is gone" {
