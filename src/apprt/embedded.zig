@@ -2197,19 +2197,20 @@ pub const CAPI = struct {
         };
     }
 
-    export fn ghostty_launch_free(launch: *const Launch) void {
-        launch.destroy();
+    export fn ghostty_launch_free(launch: ?*const Launch) void {
+        if (launch) |v| v.destroy();
     }
 
     /// Process output of the external pty of a surface. All of it has been
     /// applied to the terminal by the time that this returns.
     export fn ghostty_surface_process_output(
         surface: *Surface,
-        ptr: [*]const u8,
+        ptr: ?[*]const u8,
         len: usize,
     ) void {
+        if (len == 0) return;
         const core_surface = &surface.core_surface;
-        core_surface.io.processOutput(ptr[0..len]);
+        core_surface.io.processOutput((ptr orelse return)[0..len]);
 
         // The caller calls this in a loop while there is output, which
         // starves the renderer unless we give it a turn.
@@ -2220,10 +2221,11 @@ pub const CAPI = struct {
     /// a snapshot from libghostty-vt.
     export fn ghostty_surface_restore_snapshot(
         surface: *Surface,
-        ptr: [*]const u8,
+        ptr: ?[*]const u8,
         len: usize,
     ) bool {
-        surface.core_surface.io.restoreSnapshot(ptr[0..len]) catch |err| {
+        const data = (ptr orelse return false)[0..len];
+        surface.core_surface.io.restoreSnapshot(data) catch |err| {
             log.err("error restoring snapshot err={}", .{err});
             return false;
         };
@@ -2249,7 +2251,7 @@ pub const CAPI = struct {
         surface: *Surface,
         exit_code: u32,
         runtime_ms: u64,
-        argv: [*:null]const ?[*:0]const u8,
+        argv: ?[*:null]const ?[*:0]const u8,
         wait_after_command: bool,
     ) void {
         const io = &surface.core_surface.io;
@@ -2260,7 +2262,8 @@ pub const CAPI = struct {
                 return;
             },
         };
-        if (!external.processExit(std.mem.span(argv), wait_after_command)) return;
+        const args = if (argv) |v| std.mem.span(v) else &.{};
+        if (!external.processExit(args, wait_after_command)) return;
         _ = io.surface_mailbox.push(.{ .child_exited = .{
             .exit_code = exit_code,
             .runtime_ms = runtime_ms,
