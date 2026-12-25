@@ -1862,6 +1862,7 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
     // A reset always turns off synchronized output, ending its hold.
     const sync = t.modes.get(.synchronized_output);
     t.fullReset();
+    wrapper.stream.handler.resetMouseShape();
     if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
 }
 
@@ -7993,6 +7994,13 @@ test "get mouse_shape" {
         try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
         try testing.expectEqual(case[1], shape);
     }
+
+    // A reset by the embedder is the same as one by the program.
+    const reporting = "\x1b[?1003h\x1b]22;pointer\x07";
+    vt_write(t, reporting, reporting.len);
+    reset(t);
+    try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
+    try testing.expectEqual(mouse.Shape.text, shape);
 
     // An incomplete OSC must not update the shape before its terminator.
     const prefix = "\x1b]22;wait";

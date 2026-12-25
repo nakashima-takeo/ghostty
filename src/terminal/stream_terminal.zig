@@ -2012,7 +2012,7 @@ pub const Handler = struct {
 
     /// Return to the shape of the mouse that the program gets unless it asks
     /// for another one. It isn't text while clicks go to the program.
-    fn resetMouseShape(self: *Handler) void {
+    pub fn resetMouseShape(self: *Handler) void {
         self.terminal.mouse_shape = if (self.terminal.flags.mouse_event != .none)
             .default
         else
