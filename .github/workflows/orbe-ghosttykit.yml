@@ -73,7 +73,7 @@ jobs:
         run: sudo xcodebuild -downloadComponent MetalToolchain
 
       - name: build
-        run: pack/orbe/build.sh src "$RUNNER_TEMP/GhosttyKit.zip"
+        run: pack/orbe/build.sh src "$RUNNER_TEMP"
 
       - name: verify
         run: pack/orbe/verify/check.sh "$RUNNER_TEMP/GhosttyKit.zip" "$RUNNER_TEMP/GhosttyVt.zip" "$SHA"

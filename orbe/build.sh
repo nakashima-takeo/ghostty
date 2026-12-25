@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Orbe 向けの GhosttyKit.zip と、同じフォルダーの GhosttyVt.zip を作る。ghostty のソースを焼き、zip ごとに xcframework とライセンス表記を詰める。GhosttyKit.zip には share とフォントも入る。
-# 使い方: orbe/build.sh <ghostty のソース> <出力する GhosttyKit.zip> [追加の zig build 引数…]
+# Orbe 向けの GhosttyKit.zip と GhosttyVt.zip を、出力フォルダーに作る。ghostty のソースを焼き、zip ごとに xcframework とライセンス表記を詰める。GhosttyKit.zip には share とフォントも入る。
+# 使い方: orbe/build.sh <ghostty のソース> <出力フォルダー> [追加の zig build 引数…]
 # zig は PATH 上のものを使う（版はソースの build.zig.zon の minimum_zig_version に合わせる）。
 set -euo pipefail
 
-[ $# -ge 2 ] || { echo "使い方: $0 <ghostty のソース> <出力する GhosttyKit.zip> [追加の zig build 引数…]" >&2; exit 2; }
+[ $# -ge 2 ] || { echo "使い方: $0 <ghostty のソース> <出力フォルダー> [追加の zig build 引数…]" >&2; exit 2; }
 PACK="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$1" && pwd)"
-mkdir -p "$(dirname "$2")"
-OUT="$(cd "$(dirname "$2")" && pwd)"
-KIT_ZIP="$OUT/$(basename "$2")"
-VT_ZIP="$OUT/GhosttyVt.zip"
+mkdir -p "$2"
+OUT="$(cd "$2" && pwd)"
 shift 2
 
 # HEAD にタグがあると、ghostty の build は GhosttyKit の版にコミットを入れない（vX.Y.Z）か、panic する（ghosttykit-<SHA> など）。
@@ -35,9 +33,9 @@ pack() {
   cp "$PACK/NOTICE" "$STAGE/NOTICE"
   cp -R "$PACK/licenses" "$STAGE/licenses"
   cp "$SRC/LICENSE" "$STAGE/licenses/ghostty-LICENSE.txt"
-  rm -f "$2"
-  (cd "$STAGE" && zip -qrX "$2" .)
-  echo "==> $2"
+  rm -f "$OUT/$1.zip"
+  (cd "$STAGE" && zip -qrX "$OUT/$1.zip" .)
+  echo "==> $OUT/$1.zip"
 }
 
 KIT="$WORK/GhosttyKit"
@@ -51,7 +49,7 @@ cp -R "$SRC/zig-out/share/terminfo" "$KIT/share/terminfo"
 for STYLE in Regular Bold Italic BoldItalic; do
   cp "$SRC/src/font/res/JetBrainsMonoNerdFont-$STYLE.ttf" "$KIT/fonts/"
 done
-pack GhosttyKit "$KIT_ZIP"
+pack GhosttyKit
 
 # VT ライブラリは GhosttyKit と同じ関数を多く含み、そのままでは両方をリンクしたときに重複する。
 # 1 つのオブジェクトにまとめ、公開するシンボルを C API（dylib が公開するもののうち、内部の補助関数を除いたもの）に絞る。
@@ -73,4 +71,4 @@ module GhosttyVt {
 }
 MODULEMAP
 xcodebuild -create-xcframework -library "$WORK/libghostty-vt.a" -headers "$HEADERS" -output "$VT/GhosttyVt.xcframework" >/dev/null
-pack GhosttyVt "$VT_ZIP"
+pack GhosttyVt
