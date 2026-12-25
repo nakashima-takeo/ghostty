@@ -11,7 +11,7 @@
 
 ## ファイル
 
-- `build.sh <ghostty のソース> <出力する GhosttyKit.zip> [追加の zig build 引数…]`: 焼いて zip にする唯一の手順。`GhosttyVt.zip` は同じフォルダーに出る。
+- `build.sh <ghostty のソース> <出力する GhosttyKit.zip> [追加の zig build 引数…]`: 焼いて zip にする唯一の手順。`GhosttyVt.zip` は同じフォルダーに出る。HEAD にタグが付いたソースは受け付けない。
 - `verify/check.sh <GhosttyKit.zip> <GhosttyVt.zip> <SHA>`: 公開前の自己検証（構成・シンボルの重なり・両方をリンクした起動・GhosttyVt だけをリンクした起動・版）。
 - `NOTICE`・`licenses/`: zip の中身の帰属。Orbe の `NOTICE`・`licenses/` と対で追随する。
 

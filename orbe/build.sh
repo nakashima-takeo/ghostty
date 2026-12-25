@@ -13,10 +13,11 @@ KIT_ZIP="$OUT/$(basename "$2")"
 VT_ZIP="$OUT/GhosttyVt.zip"
 shift 2
 
-# ghostty の build は HEAD に付いたタグを全てリリースの版（vX.Y.Z）とみなし、違えば panic する。
-# この fork の Release タグ（ghosttykit-<SHA>）は焼いたコミットそのものに付くので、取ってきていれば先に止める。
-if TAG="$(git -C "$SRC" describe --exact-match --tags 2>/dev/null)" && [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "エラー: $SRC の HEAD にタグ $TAG が付いていて ghostty の build が止まる。--no-tags で取るか、手元のタグを消せ" >&2
+# HEAD にタグがあると、ghostty の build は GhosttyKit の版にコミットを入れない（vX.Y.Z）か、panic する（ghosttykit-<SHA> など）。
+# Orbe は 2 つのライブラリの版に入るコミットを比べて、snapshot を受け渡せるかを決めるので、どのタグが付いていても先に止める。
+TAGS="$(git -C "$SRC" tag --points-at HEAD)"
+if [ -n "$TAGS" ]; then
+  echo "エラー: $SRC の HEAD にタグが付いている: $(paste -sd ' ' - <<<"$TAGS")。--no-tags で取得するか、手元のタグを消せ" >&2
   exit 1
 fi
 
