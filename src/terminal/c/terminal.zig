@@ -1768,8 +1768,13 @@ fn setTyped(
             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
         .resize_pull_scrollback => wrapper.terminal.flags.resize_pull_scrollback =
             if (value) |ptr| ptr.* else true,
-        .clipboard_external => wrapper.stream.handler.clipboard_external =
-            if (value) |ptr| ptr.* else false,
+        .clipboard_external => {
+            const external = if (value) |ptr| ptr.* else false;
+            wrapper.stream.handler.clipboard_external = external;
+
+            // The rest of an unfinished write goes to the other terminal.
+            if (external) wrapper.stream.handler.kittyClipboardAbort();
+        },
         .visible => wrapper.terminal.flags.visible =
             if (value) |ptr| ptr.* else true,
         .xt_checksum_extension => {
@@ -4529,6 +4534,23 @@ test "set clipboard external" {
     // NULL restores the default.
     try testing.expectEqual(Result.success, set(t, .clipboard_external, null));
     try testing.expect(!t.?.stream.handler.clipboard_external);
+
+    // An unfinished write is dropped, so it can't continue later on.
+    const S = struct {
+        fn clipboardWrite(
+            _: Terminal,
+            _: ?*anyopaque,
+            _: *const ClipboardWrite,
+        ) callconv(lib.calling_conv) void {
+            unreachable;
+        }
+    };
+    try testing.expectEqual(Result.success, set(t, .clipboard_write, @ptrCast(&S.clipboardWrite)));
+    const begin = "\x1B]5522;type=write\x1B\\";
+    vt_write(t, begin, begin.len);
+    try testing.expect(t.?.stream.handler.kitty_clipboard_write != null);
+    try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
+    try testing.expect(t.?.stream.handler.kitty_clipboard_write == null);
 }
 
 test "set visible" {

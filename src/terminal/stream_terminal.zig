@@ -596,10 +596,11 @@ pub const Handler = struct {
             .alloc = self.terminal.gpa(),
             // Paste events need the program's follow-up Kitty
             // clipboard read served.
-            .kitty_clipboard = if (self.effects.clipboard_read != null) .{
+            .kitty_clipboard = if (self.clipboard_external or
+                self.effects.clipboard_read == null) null else .{
                 .grants = &self.kitty_clipboard_grants,
                 .io = self.terminal.io(),
-            } else null,
+            },
             .writer = &pty.writer,
         }, req) catch |err| switch (err) {
             // The pty writer never fails.
@@ -1646,7 +1647,7 @@ pub const Handler = struct {
     }
 
     /// Drop any in-flight write transaction without responding.
-    fn kittyClipboardAbort(self: *Handler) void {
+    pub fn kittyClipboardAbort(self: *Handler) void {
         if (self.kitty_clipboard_write) |state| {
             const alloc = self.terminal.gpa();
             state.deinit(alloc);
@@ -7705,6 +7706,16 @@ test "paste: mode 5522 without clipboard_read pastes text" {
     handler.effects.write_pty = &S.writePty;
     t.modes.set(.kitty_paste_events, true);
 
+    try testing.expect(try handler.paste(.{
+        .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = "hello" }} },
+    }));
+    try testing.expectEqualStrings("hello", S.written.items);
+    try testing.expectEqual(@as(usize, 0), handler.kitty_clipboard_grants.entries.items.len);
+
+    // The effect isn't used if another terminal has the clipboard.
+    S.reset();
+    handler.effects.clipboard_read = &S.clipboardRead;
+    handler.clipboard_external = true;
     try testing.expect(try handler.paste(.{
         .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = "hello" }} },
     }));
