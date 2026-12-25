@@ -5175,13 +5175,24 @@ pub fn addDiagnosticFmt(
 /// any changes or new allocations. The config should have `deinit`
 /// called when it is complete.
 ///
+/// The exceptions are `env` and `input`, which are copied. New surfaces add
+/// to them, and the containers of the original config must not end up with
+/// memory from the new arena.
+///
 /// Beware: these shallow clones are not meant for a long lifetime,
 /// they are just meant to exist temporarily for the duration of some
 /// modifications. It is very important that the original config not
 /// be deallocated while shallow clones exist.
-pub fn shallowClone(self: *const Config, alloc_gpa: Allocator) Config {
+pub fn shallowClone(
+    self: *const Config,
+    alloc_gpa: Allocator,
+) Allocator.Error!Config {
     var result = self.*;
     result._arena = .init(alloc_gpa);
+    errdefer result.deinit();
+    const alloc = result.arenaAlloc();
+    result.env = try self.env.clone(alloc);
+    result.input = try self.input.clone(alloc);
     return result;
 }
 
@@ -10699,6 +10710,39 @@ test "parse e: command and args" {
     try testing.expectEqualStrings(cmd.direct[0], "echo");
     try testing.expectEqualStrings(cmd.direct[1], "foo");
     try testing.expectEqualStrings(cmd.direct[2], "bar baz");
+}
+
+test "shallowClone can be changed without changing the original" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var config = try Config.default(alloc);
+    defer config.deinit();
+    try config.env.parseCLI(config.arenaAlloc(), "A=original");
+    try config.env.parseCLI(config.arenaAlloc(), "B=original");
+    try config.input.parseCLI(config.arenaAlloc(), "raw:original");
+
+    for (0..3) |_| {
+        var copy = try config.shallowClone(alloc);
+        defer copy.deinit();
+        const copy_alloc = copy.arenaAlloc();
+        try testing.expectEqualStrings("original", copy.input.list.items[0].raw);
+
+        try copy.env.parseCLI(copy_alloc, "A=copy");
+        try copy.env.parseCLI(copy_alloc, "C=copy");
+        copy.input.list.clearRetainingCapacity();
+        try copy.input.parseCLI(copy_alloc, "raw:copy");
+        try testing.expectEqual(3, copy.env.map.count());
+        try testing.expectEqualStrings("copy", copy.env.map.get("A").?);
+        try testing.expectEqualStrings("original", copy.env.map.get("B").?);
+    }
+
+    // The copies are gone, so this must not refer to them.
+    try testing.expectEqual(2, config.env.map.count());
+    try testing.expectEqualStrings("original", config.env.map.get("A").?);
+    try testing.expectEqualStrings("original", config.env.map.get("B").?);
+    try testing.expectEqual(1, config.input.list.items.len);
+    try testing.expectEqualStrings("original", config.input.list.items[0].raw);
 }
 
 test "clone default" {
