@@ -524,6 +524,27 @@ test "viewport matches are cached until the next feed" {
     try testing.expectEqual(3, (try search.viewportMatches()).len);
 }
 
+test "tick after the terminal is gone" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var search: TerminalSearch = try .init(alloc, "Fizz");
+    defer search.deinit(null);
+    {
+        var t: Terminal = try .init(io, alloc, .{ .cols = 10, .rows = 2 });
+        defer t.deinit(alloc);
+        var stream = t.vtStream();
+        defer stream.deinit();
+        stream.nextSlice("Fizz\r\nBuzz\r\nFizz\r\nBang");
+        search.feed(&t, true);
+    }
+
+    // The history search starts with the page that has the active area. It
+    // must still skip that page rather than find its matches again.
+    try testing.expectEqual(.progress, search.tick());
+    try testing.expectEqual(2, search.activeScreenSearch().?.matchesLen());
+}
+
 test "select after active screen removal" {
     const alloc = testing.allocator;
     const io = testing.io;

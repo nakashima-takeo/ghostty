@@ -91,6 +91,11 @@ pub const ScreenSearch = struct {
         /// to determine if we need to search more history.
         start_pin: *Pin,
 
+        /// The node of `start_pin` when we last accessed the screen. The pin
+        /// belongs to the screen, so `tick` can't use it: the screen may be
+        /// changing, or be gone until the next feed notices.
+        start_node: *PageList.List.Node,
+
         pub fn deinit(self: *HistorySearch, screen: *Screen) void {
             self.searcher.deinit();
             screen.pages.untrackPin(self.start_pin);
@@ -317,7 +322,10 @@ pub const ScreenSearch = struct {
         // state that needs another history feed.
         _ = try self.resetIfDimensionsChanged();
 
-        const history: *PageListSearch = if (self.history) |*h| &h.searcher else {
+        const history: *PageListSearch = if (self.history) |*h| history: {
+            h.start_node = h.start_pin.node;
+            break :history &h.searcher;
+        } else {
             // No history to feed, search is complete.
             self.state = .complete;
             return;
@@ -472,7 +480,7 @@ pub const ScreenSearch = struct {
         while (history.searcher.next()) |hl| {
             // Ignore selections that are found within the starting
             // node since those are covered by the active area search.
-            if (hl.chunks.items(.node)[0] == history.start_pin.node) continue;
+            if (hl.chunks.items(.node)[0] == history.start_node) continue;
 
             // Same note as tickActive for error handling.
             var hl_cloned = try hl.clone(alloc);
@@ -571,6 +579,7 @@ pub const ScreenSearch = struct {
                 self.history = .{
                     .searcher = search,
                     .start_pin = pin,
+                    .start_node = history_node,
                 };
 
                 // We don't need to update any history since we had no history
@@ -578,6 +587,7 @@ pub const ScreenSearch = struct {
                 break :history;
             };
 
+            defer history.start_node = history.start_pin.node;
             if (history.start_pin.node == history_node) {
                 // No change in the starting node, we're done.
                 break :history;
