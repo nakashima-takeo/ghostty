@@ -595,6 +595,14 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
 
+    // The limits are part of the configuration. Set them before anything
+    // below can drop scrollback that only exceeds the ones of the snapshot.
+    {
+        const limits = &self.terminal.screens.get(.primary).?.pages.limits;
+        decoded.terminal.?.setScrollbackMaxBytes(limits.bytes.explicit);
+        decoded.terminal.?.setScrollbackMaxLines(limits.lines.explicit);
+    }
+
     // Resizing also ends synchronized output. If the program is in the
     // middle of it, we don't want to wait for a timeout to show anything.
     const grid_size = self.size.grid();
@@ -1296,6 +1304,51 @@ test "external: restore snapshot" {
     try testing.expect(!t.io.terminal.flags.focused);
     try testing.expect(!t.io.terminal.flags.visible);
     try testing.expect(t.io.terminal.flags.password_input);
+}
+
+test "external: restore snapshot keeps the scrollback limits" {
+    const testing = std.testing;
+    const line = @as([40]u8, @splat('a')) ++ "\r\n";
+    const lines: [2000][line.len]u8 = @splat(line.*);
+    const output = std.mem.asBytes(&lines);
+
+    // The snapshot is within its own limits, but wouldn't be anymore after
+    // reflowing it to our size.
+    {
+        const t: *TestExternal = try .create(&struct {
+            fn func(config: *configpkg.Config) !void {
+                config.@"scrollback-limit-bytes" = .{ .value = 10_000_000 };
+                config.@"scrollback-limit-lines" = .{ .value = 5000 };
+            }
+        }.func);
+        defer t.destroy();
+        const snapshot = try testSnapshot(.{
+            .cols = 40,
+            .rows = 5,
+            .max_scrollback_bytes = null,
+            .max_scrollback_lines = 2000,
+        }, output, .ground);
+        defer testing.allocator.free(snapshot);
+        try t.io.restoreSnapshot(snapshot);
+
+        const pages = &t.io.terminal.screens.get(.primary).?.pages;
+        try testing.expectEqual(10_000_000, pages.limits.bytes.explicit);
+        try testing.expectEqual(5000, pages.limits.lines.explicit);
+        try testing.expectEqual(4001, pages.total_rows);
+    }
+
+    // No scrollback here, even if there's some in the snapshot.
+    const t: *TestExternal = try .create(&struct {
+        fn func(config: *configpkg.Config) !void {
+            config.@"scrollback-limit-bytes" = .{ .value = 0 };
+        }
+    }.func);
+    defer t.destroy();
+    const snapshot = try testSnapshot(.{ .cols = 40, .rows = 5 }, output, .ground);
+    defer testing.allocator.free(snapshot);
+    try t.io.restoreSnapshot(snapshot);
+    t.io.processOutput(output);
+    try testing.expectEqual(5, t.io.terminal.screens.get(.primary).?.pages.total_rows);
 }
 
 test "external: restore snapshot reports the state of the surface" {
