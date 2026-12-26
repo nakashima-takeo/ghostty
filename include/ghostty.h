@@ -1237,6 +1237,9 @@ GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
 // A limit such as "scrollback-limit-bytes" is a size_t and has no value if it's
 // "unlimited". Options of libghostty-vt such as
 // GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES take NULL for that.
+//
+// A color such as "cursor-color" is a ghostty_config_color_s and has no value
+// if it's "cell-foreground" or "cell-background".
 GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
 GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
                                                               const char*,

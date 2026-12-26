@@ -5799,6 +5799,14 @@ pub const TerminalColor = union(enum) {
         };
     }
 
+    /// The color, or null if it depends on the cell.
+    pub fn optional(self: TerminalColor) ?Color {
+        return switch (self) {
+            .color => |v| v,
+            .@"cell-foreground", .@"cell-background" => null,
+        };
+    }
+
     /// Used by Formatter
     pub fn formatEntry(self: TerminalColor, formatter: formatterpkg.EntryFormatter) !void {
         switch (self) {

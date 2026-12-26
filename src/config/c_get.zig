@@ -95,6 +95,11 @@ fn getValue(ptr_raw: *anyopaque, value: anytype) bool {
             },
 
             .@"union" => {
+                // A terminal color has no value if it depends on the cell.
+                if (@hasDecl(T, "optional")) {
+                    return getValue(ptr_raw, value.optional());
+                }
+
                 if (@hasDecl(T, "cval")) {
                     const PtrT = @typeInfo(@TypeOf(T.cval)).@"fn".return_type.?;
                     const ptr: *PtrT = @ptrCast(@alignCast(ptr_raw));
@@ -192,6 +197,29 @@ test "c_get: optional" {
         try testing.expectEqual(0, cval.g);
         try testing.expectEqual(0, cval.b);
     }
+}
+
+test "c_get: cursor-color" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var c = try Config.default(alloc);
+    defer c.deinit();
+
+    var cval: Color.C = undefined;
+    c.@"cursor-color" = null;
+    try testing.expect(!get(&c, .@"cursor-color", @ptrCast(&cval)));
+
+    c.@"cursor-color" = try .parseCLI("#010203");
+    try testing.expect(get(&c, .@"cursor-color", @ptrCast(&cval)));
+    try testing.expectEqual(Color.C{ .r = 1, .g = 2, .b = 3 }, cval);
+
+    // These are only known for a cell.
+    c.@"cursor-color" = .@"cell-foreground";
+    try testing.expect(!get(&c, .@"cursor-color", @ptrCast(&cval)));
+    c.@"cursor-color" = .@"cell-background";
+    try testing.expect(!get(&c, .@"cursor-color", @ptrCast(&cval)));
+    try testing.expectEqual(Color.C{ .r = 1, .g = 2, .b = 3 }, cval);
 }
 
 test "c_get: background-blur" {
