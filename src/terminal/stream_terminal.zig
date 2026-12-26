@@ -115,6 +115,10 @@ pub const Handler = struct {
     /// clipboard features are still answered here, as supported.
     clipboard_external: bool = false,
 
+    /// False if there's no way to drag and drop. OSC 72 is ignored then, so
+    /// that programs can tell from the missing reply.
+    kitty_dnd: bool = true,
+
     /// True to ignore a pwd that `pwd_url.parseLocal` doesn't accept. This is
     /// what Ghostty does, but it needs the name of the host.
     pwd_local_only: bool = false,
@@ -1688,6 +1692,8 @@ pub const Handler = struct {
         self: *Handler,
         v: Action.KittyDnd,
     ) (Allocator.Error || std.Io.Writer.Error)!void {
+        if (!self.kitty_dnd) return;
+
         // Responses are usually small (queries, errors) but data
         // serving can produce many chunks, so fall back to the heap.
         var stack_buf: [512]u8 = undefined;

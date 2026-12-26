@@ -859,6 +859,10 @@ fn wrap(
     // Trampolines are always installed so setting C callbacks later takes
     // effect immediately.
     var handler: Stream.Handler = t.vtHandler();
+
+    // There's no C API for drag and drop yet.
+    handler.kitty_dnd = false;
+
     handler.effects = .{
         .write_pty = &Effects.writePtyTrampoline,
         .bell = &Effects.bellTrampoline,
@@ -4578,6 +4582,32 @@ test "set clipboard external" {
     try testing.expect(t.?.stream.handler.kitty_clipboard_write != null);
     try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
     try testing.expect(t.?.stream.handler.kitty_clipboard_write == null);
+}
+
+test "drag and drop is not supported" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        20,
+        5,
+    ));
+    defer free(t);
+
+    const S = struct {
+        var writes: usize = 0;
+        fn writePty(_: Terminal, _: ?*anyopaque, _: [*]const u8, _: usize) callconv(lib.calling_conv) void {
+            writes += 1;
+        }
+    };
+    S.writes = 0;
+    try testing.expectEqual(Result.success, set(t, .write_pty, @ptrCast(&S.writePty)));
+
+    // Query support, then register anyway.
+    const seq = "\x1B]72;t=q:i=3\x1B\\" ++ "\x1B]72;t=a;text/plain\x1B\\";
+    vt_write(t, seq, seq.len);
+    try testing.expectEqual(0, S.writes);
+    try testing.expect(t.?.terminal.kitty_dnd == null);
 }
 
 test "set pwd local only" {
