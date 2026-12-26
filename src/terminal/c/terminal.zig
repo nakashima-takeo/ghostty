@@ -1489,6 +1489,7 @@ pub const Option = enum(c_int) {
     clipboard_external = 48,
     visible = 49,
     prompt_redraw = 50,
+    pwd_local_only = 51,
 
     /// Input type expected for setting the option.
     pub fn InType(comptime self: Option) type {
@@ -1525,6 +1526,7 @@ pub const Option = enum(c_int) {
             .xt_checksum_report,
             .resize_pull_scrollback,
             .clipboard_external,
+            .pwd_local_only,
             .visible,
             => ?*const bool,
             .kitty_image_medium_temp_file => ?*const lib.String,
@@ -1780,6 +1782,8 @@ fn setTyped(
         },
         .visible => wrapper.terminal.flags.visible =
             if (value) |ptr| ptr.* else true,
+        .pwd_local_only => wrapper.stream.handler.pwd_local_only =
+            if (value) |ptr| ptr.* else false,
         .prompt_redraw => wrapper.terminal.flags.shell_redraws_prompt =
             (if (value) |ptr| ptr.* else PromptRedraw.none).toZig() orelse
             return .invalid_value,
@@ -4574,6 +4578,58 @@ test "set clipboard external" {
     try testing.expect(t.?.stream.handler.kitty_clipboard_write != null);
     try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
     try testing.expect(t.?.stream.handler.kitty_clipboard_write == null);
+}
+
+test "set pwd local only" {
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
+
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        20,
+        5,
+    ));
+    defer free(t);
+
+    const S = struct {
+        var changes: usize = 0;
+        fn pwdChanged(_: Terminal, _: ?*anyopaque) callconv(lib.calling_conv) void {
+            changes += 1;
+        }
+
+        /// Returns the pwd after a program reports the given one.
+        fn report(t_: Terminal, comptime url: []const u8) ?[]const u8 {
+            const seq = "\x1B]7;" ++ url ++ "\x1B\\";
+            vt_write(t_, seq, seq.len);
+            return t_.?.terminal.getPwd();
+        }
+    };
+    S.changes = 0;
+    try testing.expectEqual(Result.success, set(t, .pwd_changed, @ptrCast(&S.pwdChanged)));
+
+    const local = "file://localhost/tmp";
+    const remote = "file://not-the-local-hostname/tmp";
+    try testing.expectEqualStrings(remote, S.report(t, remote).?);
+    try testing.expectEqual(1, S.changes);
+
+    const enabled = true;
+    try testing.expectEqual(Result.success, set(t, .pwd_local_only, &enabled));
+    try testing.expectEqualStrings(local, S.report(t, local).?);
+    try testing.expectEqual(2, S.changes);
+    try testing.expectEqualStrings(local, S.report(t, remote).?);
+    try testing.expectEqualStrings(local, S.report(t, "/not-a-url").?);
+    try testing.expectEqual(2, S.changes);
+
+    // The empty URL still resets it, and a full reset keeps the option.
+    try testing.expect(S.report(t, "") == null);
+    try testing.expectEqual(3, S.changes);
+    reset(t);
+    try testing.expect(S.report(t, remote) == null);
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(t, .pwd_local_only, null));
+    try testing.expectEqualStrings(remote, S.report(t, remote).?);
 }
 
 test "set prompt redraw" {

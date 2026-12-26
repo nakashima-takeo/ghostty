@@ -21,6 +21,7 @@ const kitty_clipboard = @import("kitty/clipboard.zig");
 const kitty_color = @import("kitty/color.zig");
 const paste_pkg = @import("paste.zig");
 const kitty_dnd = @import("kitty/dnd.zig");
+const pwd_url = @import("pwd_url.zig");
 const lib = @import("lib.zig");
 const size_report = @import("size_report.zig");
 const simd = @import("../simd/main.zig");
@@ -113,6 +114,10 @@ pub const Handler = struct {
     /// this one must not reply to them, not even to deny them. Queries for
     /// clipboard features are still answered here, as supported.
     clipboard_external: bool = false,
+
+    /// True to ignore a pwd that `pwd_url.parseLocal` doesn't accept. This is
+    /// what Ghostty does, but it needs the name of the host.
+    pwd_local_only: bool = false,
 
     /// Called for escape sequences this library does not implement, so you
     /// can implement them yourself. See `UnknownSequence` for the kinds of
@@ -1926,6 +1931,11 @@ pub const Handler = struct {
             });
             break :url url_raw[0..max_url_len];
         } else url_raw;
+
+        // The empty URL always resets the pwd.
+        if (self.pwd_local_only and
+            url.len > 0 and
+            pwd_url.parseLocal(url) == null) return;
 
         // We store the raw payload unparsed. Embedders read it via
         // getPwd() and are responsible for decoding any URI scheme.

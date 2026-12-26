@@ -2859,6 +2859,27 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalPromptRedraw*
    */
   GHOSTTY_TERMINAL_OPT_PROMPT_REDRAW = 50,
+
+  /**
+   * Set whether to ignore a reported working directory that isn't on this host.
+   *
+   * Programs on other hosts can report one too, for example through SSH.
+   * Ghostty ignores those and keeps the previous one. When this is true, so
+   * does this terminal: it only accepts file:// and kitty-shell-cwd:// URLs
+   * whose host is localhost or the name of this host. Others don't change
+   * GHOSTTY_TERMINAL_DATA_PWD, and GHOSTTY_TERMINAL_OPT_PWD_CHANGED isn't
+   * called. This includes a path that isn't a URL, which OSC 9 and OSC 1337
+   * have. An empty value always resets the working directory. No URL is
+   * accepted on platforms where this isn't implemented, such as Windows.
+   *
+   * This only applies to what programs report from then on, and not to
+   * GHOSTTY_TERMINAL_OPT_PWD. It is preserved across a full reset (RIS).
+   *
+   * A NULL value pointer resets to the built-in default of false.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_PWD_LOCAL_ONLY = 51,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 
