@@ -17,8 +17,11 @@ pub fn decode(alloc: Allocator, data: []const u8) Error!ImageData {
     // dynamically allocating these structs but they use the C malloc/free. This
     // gets around that by using the Zig allocator to allocate enough memory for
     // the struct and then casts it to the appropriate pointer.
+    //
+    // Request alignment explicitly since a byte allocation need not satisfy
+    // the alignment of the underlying C struct.
 
-    const decoder_buf = try alloc.alloc(u8, c.sizeof__wuffs_png__decoder());
+    const decoder_buf = try alloc.alignedAlloc(u8, .@"16", c.sizeof__wuffs_png__decoder());
     defer alloc.free(decoder_buf);
 
     const decoder: ?*c.wuffs_png__decoder = @ptrCast(decoder_buf);
@@ -143,6 +146,24 @@ test "png_decode_FFFFFF" {
     try std.testing.expectEqual(1, data.width);
     try std.testing.expectEqual(1, data.height);
     try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 255 }, data.data);
+}
+
+test "png decode aligns decoder in an unaligned allocator buffer" {
+    const testing = std.testing;
+    const memory = try testing.allocator.alignedAlloc(
+        u8,
+        .@"16",
+        c.sizeof__wuffs_png__decoder() + 1024,
+    );
+    defer testing.allocator.free(memory);
+
+    // A byte allocation from this allocator starts at an unaligned address
+    // unless the caller explicitly requests a stronger alignment.
+    var fba = std.heap.FixedBufferAllocator.init(memory[1..]);
+    const alloc = fba.allocator();
+    const data = try decode(alloc, @embedFile("1x1#FFFFFF.png"));
+    defer alloc.free(data.data);
+    try testing.expectEqualSlices(u8, &.{ 255, 255, 255, 255 }, data.data);
 }
 
 test "png: too big" {
