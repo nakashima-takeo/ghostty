@@ -1043,7 +1043,8 @@ fn new_(
 
     // libghostty-vt embedders don't necessarily install Ghostty's shell
     // integration, so don't assume OSC 133 prompts can be redrawn on resize.
-    // Shells can still opt in with OSC 133;A;redraw=1.
+    // Shells can still opt in with OSC 133;A;redraw=1, and embedders which do
+    // install it with the prompt_redraw option.
     t.flags.shell_redraws_prompt = .false;
 
     return try wrap(
@@ -1487,6 +1488,7 @@ pub const Option = enum(c_int) {
     resize_window = 47,
     clipboard_external = 48,
     visible = 49,
+    prompt_redraw = 50,
 
     /// Input type expected for setting the option.
     pub fn InType(comptime self: Option) type {
@@ -1537,6 +1539,7 @@ pub const Option = enum(c_int) {
             .selection => ?*const selection_c.CSelection,
             .default_cursor_style => ?*const TerminalCursorStyle,
             .default_cursor_blink => ?*const bool,
+            .prompt_redraw => ?*const PromptRedraw,
             .mode, .mode_default => ?*const ModeConfig,
         };
     }
@@ -1777,6 +1780,9 @@ fn setTyped(
         },
         .visible => wrapper.terminal.flags.visible =
             if (value) |ptr| ptr.* else true,
+        .prompt_redraw => wrapper.terminal.flags.shell_redraws_prompt =
+            (if (value) |ptr| ptr.* else PromptRedraw.none).toZig() orelse
+            return .invalid_value,
         .xt_checksum_extension => {
             const bits = if (value) |ptr| ptr.* else 0;
             const flags = std.math.cast(u5, bits) orelse return .invalid_value;
@@ -1812,6 +1818,23 @@ pub const TerminalCursorStyle = enum(c_int) {
             .block => .block,
             .underline => .underline,
             .block_hollow => .block_hollow,
+            _ => null,
+        };
+    }
+};
+
+/// C: GhosttyTerminalPromptRedraw
+pub const PromptRedraw = enum(c_int) {
+    none = 0,
+    full = 1,
+    last_line = 2,
+    _,
+
+    fn toZig(self: PromptRedraw) ?osc.semantic_prompt.Redraw {
+        return switch (self) {
+            .none => .false,
+            .full => .true,
+            .last_line => .last,
             _ => null,
         };
     }
@@ -4551,6 +4574,62 @@ test "set clipboard external" {
     try testing.expect(t.?.stream.handler.kitty_clipboard_write != null);
     try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
     try testing.expect(t.?.stream.handler.kitty_clipboard_write == null);
+}
+
+test "set prompt redraw" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        20,
+        5,
+    ));
+    defer free(t);
+    const flags = &t.?.terminal.flags;
+    try testing.expectEqual(.false, flags.shell_redraws_prompt);
+
+    var value: PromptRedraw = .last_line;
+    try testing.expectEqual(Result.success, set(t, .prompt_redraw, &value));
+    try testing.expectEqual(.last, flags.shell_redraws_prompt);
+    value = @fromBackingInt(3);
+    try testing.expectEqual(Result.invalid_value, set(t, .prompt_redraw, &value));
+    try testing.expectEqual(.last, flags.shell_redraws_prompt);
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(t, .prompt_redraw, null));
+    try testing.expectEqual(.false, flags.shell_redraws_prompt);
+
+    // A full reset changes it to what Ghostty's own terminal starts with.
+    vt_write(t, "\x1Bc", 2);
+    try testing.expectEqual(.true, flags.shell_redraws_prompt);
+    try testing.expectEqual(Result.success, set(t, .prompt_redraw, null));
+    reset(t);
+    try testing.expectEqual(.true, flags.shell_redraws_prompt);
+}
+
+test "resize with prompt redraw" {
+    const prompt = "\x1B]133;A\x1B\\a\r\nb\x1B]133;B\x1B\\";
+    const Case = struct { PromptRedraw, []const u8 };
+    for ([_]Case{
+        .{ .none, "a\nb" },
+        .{ .full, "" },
+        .{ .last_line, "a" },
+    }) |case| {
+        var t: Terminal = null;
+        try testing.expectEqual(Result.success, new(
+            &lib.alloc.test_allocator,
+            &t,
+            20,
+            5,
+        ));
+        defer free(t);
+        try testing.expectEqual(Result.success, set(t, .prompt_redraw, &case[0]));
+        vt_write(t, prompt, prompt.len);
+        try testing.expectEqual(Result.success, resize(t, 30, 5, 10, 20));
+        const str = try t.?.terminal.plainString(testing.allocator);
+        defer testing.allocator.free(str);
+        try testing.expectEqualStrings(case[1], str);
+    }
 }
 
 test "set visible" {

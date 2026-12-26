@@ -399,6 +399,23 @@ typedef enum GHOSTTY_ENUM_TYPED {
 } GhosttyTerminalCursorStyle;
 
 /**
+ * How much of its prompt the shell draws again after a resize.
+ *
+ * @ingroup terminal
+ */
+typedef enum GHOSTTY_ENUM_TYPED {
+  /** Nothing. */
+  GHOSTTY_TERMINAL_PROMPT_REDRAW_NONE = 0,
+
+  /** All of it, including continuation lines. */
+  GHOSTTY_TERMINAL_PROMPT_REDRAW_FULL = 1,
+
+  /** Only the last line, like Bash. */
+  GHOSTTY_TERMINAL_PROMPT_REDRAW_LAST_LINE = 2,
+  GHOSTTY_TERMINAL_PROMPT_REDRAW_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+} GhosttyTerminalPromptRedraw;
+
+/**
  * A point in the VT stream where ghostty_terminal_vt_write_until() can stop.
  *
  * The values are bit flags. Combine them with `|` to stop at any of several
@@ -2818,6 +2835,30 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: bool*
    */
   GHOSTTY_TERMINAL_OPT_VISIBLE = 49,
+
+  /**
+   * Set how much of its prompt the shell draws again after a resize.
+   *
+   * A resize clears that part of the prompt if the cursor is at one (see
+   * OSC 133). Without this, it is reflowed and the shell draws another one
+   * over it. If a part is cleared that the shell doesn't draw then it's lost.
+   *
+   * Shells that need something else than a full redraw say so with the
+   * `redraw` option of OSC 133;A, but the shell integration of Ghostty relies
+   * on GHOSTTY_TERMINAL_PROMPT_REDRAW_FULL being the initial value. Set this
+   * right after creating a terminal for such a shell, so that it resizes in
+   * the same way as in Ghostty.
+   *
+   * This is part of the terminal state that a program can change, and part of
+   * a snapshot. A full reset (RIS or ghostty_terminal_reset()) changes it to
+   * GHOSTTY_TERMINAL_PROMPT_REDRAW_FULL, no matter what it was set to here.
+   *
+   * A NULL value pointer resets to the built-in default of
+   * GHOSTTY_TERMINAL_PROMPT_REDRAW_NONE.
+   *
+   * Input type: GhosttyTerminalPromptRedraw*
+   */
+  GHOSTTY_TERMINAL_OPT_PROMPT_REDRAW = 50,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 
