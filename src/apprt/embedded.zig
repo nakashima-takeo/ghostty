@@ -2135,6 +2135,7 @@ pub const CAPI = struct {
         argv: [*:null]const ?[*:0]const u8,
         env: [*:null]const ?[*:0]const u8,
         working_directory: ?[*:0]const u8,
+        title: ?[*:0]const u8,
         input: [*]const u8,
         input_len: usize,
         wait_after_command: bool,
@@ -2162,13 +2163,11 @@ pub const CAPI = struct {
                 core_app,
                 Surface.newTermioEnv(),
             );
-            const argv = try arena.allocSentinel(?[*:0]const u8, launch.args.len, null);
-            for (launch.args, argv) |arg, *dst| dst.* = arg.ptr;
-
             owned.launch = .{
-                .argv = argv.ptr,
+                .argv = launch.args.ptr,
                 .env = launch.env.ptr,
                 .working_directory = if (launch.working_directory) |v| v.ptr else null,
+                .title = if (launch.title) |v| v.ptr else null,
                 .input = launch.input.ptr,
                 .input_len = launch.input.len,
                 .wait_after_command = launch.wait_after_command,

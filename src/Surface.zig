@@ -744,6 +744,9 @@ pub fn init(
             .set_title,
             .{ .title = title },
         );
+    } else if (self.io.backend == .external) {
+        // The owner of the pty started the command, and has the title that
+        // goes with it. See Launch.
     } else if ((comptime builtin.target.os.tag == .linux) and
         config.@"_xdg-terminal-exec")
     xdg: {
@@ -764,25 +767,16 @@ pub fn init(
             .set_title,
             .{ .title = title },
         );
-    } else if (surfaceCommand(config, app)) |cmd| switch (cmd) {
-        // If a user specifies a command it is appropriate to set the title as argv[0]
-        // we know in the case of a direct command it has been supplied by the user
-        .direct => |cmd_str| if (cmd_str.len != 0) {
-            _ = try rt_app.performAction(
-                .{ .surface = self },
-                .set_title,
-                .{ .title = cmd_str[0] },
-            );
-        },
+    } else if (commandTitle(config, app)) |title| {
+        _ = try rt_app.performAction(
+            .{ .surface = self },
+            .set_title,
+            .{ .title = title },
+        );
+    }
 
-        // We won't set the title in the case the shell expands the command
-        // as that should typically be used to launch a shell which should
-        // set its own titles
-        .shell => {},
-    };
-
-    // We are no longer the first surface
-    app.first = false;
+    // We are no longer the first surface to run a command
+    if (self.io.backend == .exec) app.first = false;
 }
 
 /// The configuration of a new surface, which is the given one with the
@@ -816,6 +810,23 @@ fn surfaceCommand(
         if (config.@"initial-command") |command| return command;
     }
     return config.command;
+}
+
+/// The title that a new surface has because of its command, if any.
+fn commandTitle(
+    config: *const configpkg.Config,
+    app: *const App,
+) ?[:0]const u8 {
+    return switch (surfaceCommand(config, app) orelse return null) {
+        // If a user specifies a command it is appropriate to set the title as argv[0]
+        // we know in the case of a direct command it has been supplied by the user
+        .direct => |args| if (args.len != 0) args[0] else null,
+
+        // We won't set the title in the case the shell expands the command
+        // as that should typically be used to launch a shell which should
+        // set its own titles
+        .shell => null,
+    };
 }
 
 fn randomId() u64 {
@@ -875,18 +886,20 @@ fn initExec(
 
 /// What a surface runs, for a pty that belongs to another process.
 pub const Launch = struct {
-    args: []const [:0]const u8,
+    args: [:null]const ?[*:0]const u8,
     env: [:null]const ?[*:0]const u8,
     working_directory: ?[:0]const u8,
+    title: ?[:0]const u8,
     input: []const u8,
     wait_after_command: bool,
 
-    /// Get what a new surface would run if it was created now. The memory
-    /// is allocated in the arena, and isn't freed on failure either.
+    /// Get what a new surface would run if it was created now. On success,
+    /// this counts as the first one. The memory is allocated in the arena,
+    /// and isn't freed on failure either.
     pub fn init(
         arena: Allocator,
         config_original: *const configpkg.Config,
-        app: *const App,
+        app: *App,
         rt_env: anyerror!std.process.Environ.Map,
     ) !Launch {
         var config_ = conditionalConfig(config_original, app);
@@ -897,21 +910,30 @@ pub const Launch = struct {
         defer exec.deinit();
         const subprocess = &exec.subprocess;
 
-        const args = try arena.alloc([:0]const u8, subprocess.args.len);
+        const args = try arena.allocSentinel(?[*:0]const u8, subprocess.args.len, null);
         for (subprocess.args, args) |arg, *dst| {
             dst.* = try arena.dupeSentinel(u8, arg, 0);
         }
 
-        return .{
+        // A configured title is set by the surface itself.
+        const title: ?[:0]const u8 = if (config.title == null)
+            commandTitle(config, app)
+        else
+            null;
+
+        const launch: Launch = .{
             .args = args,
             .env = try Command.createNullDelimitedEnvMap(arena, &subprocess.env.?),
             .working_directory = if (subprocess.cwd) |cwd|
                 try arena.dupeSentinel(u8, cwd, 0)
             else
                 null,
+            .title = if (title) |v| try arena.dupeSentinel(u8, v, 0) else null,
             .input = try termio.Termio.readInitialInput(arena, config),
             .wait_after_command = config.@"wait-after-command",
         };
+        app.first = false;
+        return launch;
     }
 };
 
@@ -6901,8 +6923,9 @@ test "Launch has the configured command, environment, and input" {
 
         // The command may be wrapped, for example in a login shell on macOS.
         const args = launch.args[launch.args.len - 2 ..];
-        try testing.expectEqualStrings("first", args[0]);
-        try testing.expectEqualStrings("arg", args[1]);
+        try testing.expectEqualStrings("first", std.mem.span(args[0].?));
+        try testing.expectEqualStrings("arg", std.mem.span(args[1].?));
+        try testing.expectEqualStrings("first", launch.title.?);
 
         try testing.expectEqualStrings("configured", TestEnv.get(&launch, "A").?);
         try testing.expectEqualStrings("inherited", TestEnv.get(&launch, "B").?);
@@ -6915,7 +6938,33 @@ test "Launch has the configured command, environment, and input" {
     }
 
     // Only the first surface executes the initial command.
-    app.first = false;
-    const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
-    try testing.expectEqualStrings("second", launch.args[launch.args.len - 1]);
+    {
+        const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
+        try testing.expectEqualStrings("second", std.mem.span(launch.args[launch.args.len - 1].?));
+        try testing.expectEqualStrings("second", launch.title.?);
+    }
+
+    // The surface sets a configured title by itself.
+    config.title = "configured";
+    {
+        const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
+        try testing.expect(launch.title == null);
+    }
+
+    // A shell sets its own title.
+    config.title = null;
+    config.command = .{ .shell = "third" };
+    {
+        const launch: Launch = try .init(arena.allocator(), &config, &app, TestEnv.env());
+        try testing.expect(launch.title == null);
+    }
+
+    // It isn't the first one if it can't run.
+    app.first = true;
+    try config.input.parseCLI(config_alloc, "path:/nonexistent/input");
+    try testing.expectError(
+        error.InputNotFound,
+        Launch.init(arena.allocator(), &config, &app, TestEnv.env()),
+    );
+    try testing.expect(app.first);
 }

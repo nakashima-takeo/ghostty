@@ -578,6 +578,13 @@ typedef struct {
   // command. A surface falls back to the latter if it can't be accessed.
   const char* working_directory;
 
+  // The title until the program sets one, or NULL. This is the name of the
+  // command if it's configured to run directly instead of in a shell, unless
+  // there's a configured title, which the surface sets by itself. Give it to
+  // the owner's copy of the terminal, for example with
+  // GHOSTTY_TERMINAL_OPT_TITLE. A surface gets it with a snapshot.
+  const char* title;
+
   // What to write to the pty once the command started. Not NULL-terminated.
   const char* input;
   uintptr_t input_len;
@@ -1321,10 +1328,14 @@ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 // configuration can't be read. Free the result with ghostty_launch_free.
 //
 // Unlike the rest of these APIs, call this from the thread that calls
-// ghostty_app_tick, and before creating the surface, since the first surface
-// may run another command. Call it in the process that has the surface and
-// not in the owner of the pty: the result depends on the environment and the
-// path of the executable (GHOSTTY_BIN_DIR).
+// ghostty_app_tick. The surface can be created at any time before or after, or
+// not at all. The "initial-command" configuration is only for whatever runs a
+// command first. That is either the first successful call of this, or a
+// surface without an external pty.
+//
+// Call this in the process that has the surface and not in the owner of the
+// pty: the result depends on the environment and the path of the executable
+// (GHOSTTY_BIN_DIR).
 GHOSTTY_API const ghostty_launch_s* ghostty_launch_new(ghostty_app_t,
                                                           const ghostty_surface_config_s*);
 GHOSTTY_API void ghostty_launch_free(const ghostty_launch_s*);
