@@ -2305,7 +2305,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Any string is stored as it is, like one that a program reports. Use a URL
    * with a percent-encoded path, such as file://localhost/a%20b, if a Ghostty
    * surface restores a snapshot of this terminal. The surface ignores a path
-   * that isn't a URL.
+   * that isn't a URL, and a URL whose host isn't localhost or the name of this
+   * host. That includes one without a host, such as file:///a%20b.
    *
    * Input type: GhosttyString*
    */

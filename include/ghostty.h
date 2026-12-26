@@ -558,10 +558,15 @@ typedef struct {
   // the owner's copy of the terminal with ghostty_terminal_clear_screen. If
   // the shell has to repaint its prompt, the surface sends it a form feed with
   // write_cb. The owner must not send another one.
+  //
+  // The owner's copy may have processed output by then that the surface hasn't.
+  // It loses that too, while the surface shows it. As for resize_cb, this lasts
+  // until the surface gets another snapshot.
   ghostty_surface_external_clear_cb clear_cb;
 
   // The user reset the terminal. Reset the owner's copy of the terminal with
-  // ghostty_terminal_reset. Nothing is written to the pty for this.
+  // ghostty_terminal_reset. Nothing is written to the pty for this. The copy
+  // may lose more output than the surface, like for clear_cb.
   ghostty_surface_external_reset_cb reset_cb;
 } ghostty_surface_external_s;
 
@@ -598,15 +603,21 @@ typedef struct {
   //
   // Give it to the owner's copy of the terminal with GHOSTTY_TERMINAL_OPT_PWD,
   // as a URL with a percent-encoded path, such as file://localhost/a%20b. The
-  // surface gets it with a snapshot. Without it, links with a relative path
-  // can't be opened until the program reports a working directory. As with one
-  // from the program, the surface uses it as the title if there's no other.
+  // host is required, so file:///a%20b is ignored. See
+  // ghostty_surface_restore_snapshot for the hosts that are accepted.
+  //
+  // The surface gets it with a snapshot. Without it, links with a relative path
+  // can't be opened until the program reports a working directory.
   const char* working_directory;
 
   // The title to show until the surface sets another one with
   // GHOSTTY_ACTION_SET_TITLE, or NULL. This is the name of the command if it's
   // configured to run directly instead of in a shell, unless there's a
   // configured title, which the surface sets by itself.
+  //
+  // A snapshot of a terminal that has the working directory replaces this. The
+  // surface sets the directory as the title then, as if the program reported
+  // it, unless the program has set a title.
   //
   // This is only for the embedder. The owner's copy of the terminal must not
   // get it, for example with GHOSTTY_TERMINAL_OPT_TITLE. It would count as set
