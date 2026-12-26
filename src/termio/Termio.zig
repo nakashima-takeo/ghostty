@@ -662,7 +662,22 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
     });
 }
 
-/// Resize the terminal.
+/// Queue a resize to a new size of the surface. The IO thread delays it in
+/// case that there's another one, but a snapshot that is restored until then
+/// already uses this size. The renderer state lock must not be held.
+pub fn queueResize(self: *Termio, size: renderer.Size) void {
+    switch (self.backend) {
+        .exec => {},
+        .external => |*external| {
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            defer self.renderer_state.mutex.unlock(global.io());
+            external.size = size;
+        },
+    }
+    self.queueMessage(.{ .resize = size }, .unlocked);
+}
+
+/// Resize the terminal. See `queueResize`.
 pub fn resize(
     self: *Termio,
     td: *ThreadData,
@@ -674,10 +689,11 @@ pub fn resize(
         defer self.renderer_state.mutex.unlock(global.io());
 
         // A snapshot may already have been restored to a later size than the
-        // requested one, and would lose contents if we went back.
+        // requested one, and would lose contents if we went back. The owner
+        // of the pty must not learn about any other size either.
         const size = switch (self.backend) {
             .exec => requested,
-            .external => |*external| external.size.?,
+            .external => |*external| external.size orelse return,
         };
         const grid_size = size.grid();
 
@@ -1078,7 +1094,7 @@ const TestExternal = struct {
             .mailbox = &self.io.mailbox,
             .backend = .{ .external = {} },
         };
-        self.setSize(testSize(20, 5));
+        self.io.queueResize(testSize(20, 5));
         return self;
     }
 
@@ -1099,12 +1115,6 @@ const TestExternal = struct {
             .cell = .{ .width = 10, .height = 20 },
             .padding = .{},
         };
-    }
-
-    /// Set the size of the surface. The terminal keeps its own until the
-    /// message about this is handled.
-    fn setSize(self: *TestExternal, size: ?renderer.Size) void {
-        self.io.backend.external.size = size;
     }
 
     fn write(ud: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
@@ -1235,7 +1245,7 @@ test "external: resize" {
     // The owner of the pty sends the in-band report.
     t.io.processOutput("\x1B[?2048h");
     var size = TestExternal.testSize(30, 6);
-    t.setSize(size);
+    t.io.queueResize(size);
     try t.io.resize(&t.thread_data, size);
     try std.testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
     try std.testing.expectEqual(30, t.io.terminal.cols);
@@ -1246,7 +1256,7 @@ test "external: resize" {
     // dividing the screen since that doesn't have to be a multiple of them.
     size.cell = .{ .width = 9, .height = 18 };
     size.screen = .{ .width = 30 * 9 + 8, .height = 6 * 18 + 17 };
-    t.setSize(size);
+    t.io.queueResize(size);
     try t.io.resize(&t.thread_data, size);
     try std.testing.expectEqual(renderer.GridSize{ .columns = 30, .rows = 6 }, t.resized.?[0]);
     try std.testing.expectEqual(size.cell, t.resized.?[1]);
@@ -1255,7 +1265,7 @@ test "external: resize" {
 test "external: resize changes the size while it holds the lock" {
     const t: *TestExternal = try .create(null);
     defer t.destroy();
-    t.setSize(TestExternal.testSize(30, 6));
+    t.io.queueResize(TestExternal.testSize(30, 6));
 
     const mutex = t.renderer_state.mutex;
     mutex.lockUncancelable(global.io());
@@ -1419,7 +1429,12 @@ test "external: restore snapshot before the surface has a size" {
     const testing = std.testing;
     const t: *TestExternal = try .create(null);
     defer t.destroy();
-    t.setSize(null);
+    t.io.backend.external.size = null;
+
+    // Nobody learns about a size that isn't the one of the surface.
+    try t.io.resize(&t.thread_data, TestExternal.testSize(10, 3));
+    try testing.expect(t.resized == null);
+    try testing.expectEqual(20, t.io.terminal.cols);
 
     const snapshot = try testSnapshot(
         .{ .cols = 30, .rows = 8 },
@@ -1441,7 +1456,7 @@ test "external: restore snapshot before the surface has a size" {
     // The pty learns about the first real size, even if nothing changes.
     try testing.expect(t.resized == null);
     const size = TestExternal.testSize(30, 8);
-    t.setSize(size);
+    t.io.queueResize(size);
     try t.io.resize(&t.thread_data, size);
     try testing.expectEqual(.{ size.grid(), size.cell }, t.resized.?);
     try t.expectScreen(expected);
@@ -1452,7 +1467,7 @@ test "external: restore snapshot while a resize is delayed" {
     const t: *TestExternal = try .create(null);
     defer t.destroy();
     const size = TestExternal.testSize(30, 8);
-    t.setSize(size);
+    t.io.queueResize(size);
 
     const snapshot = try testSnapshot(
         .{ .cols = 30, .rows = 8 },

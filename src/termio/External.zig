@@ -75,7 +75,7 @@ config: Config,
 
 /// The latest size of the surface, or null until the embedder set one. This
 /// can be ahead of the size of the terminal since resize messages are
-/// delayed. Protected by the renderer state lock.
+/// delayed. Only `Termio` uses this, while it holds the renderer state lock.
 size: ?renderer.Size = null,
 
 /// Owns the memory of the fields below.

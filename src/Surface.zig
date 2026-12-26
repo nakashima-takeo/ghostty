@@ -2624,15 +2624,7 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
 /// since the IO thread delays it in case that we're resized again.
 fn queueResize(self: *Surface) void {
     if (self.size_placeholder) return;
-    switch (self.io.backend) {
-        .exec => {},
-        .external => |*external| {
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            external.size = self.size;
-        },
-    }
-    self.queueIo(.{ .resize = self.size }, .unlocked);
+    self.io.queueResize(self.size);
 }
 
 /// Change the cell size for the terminal grid. This can happen as
