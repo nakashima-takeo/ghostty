@@ -20,13 +20,12 @@
  *
  * These are process-global settings that must be configured at startup
  * before any terminal functionality that depends on them is used.
- * Setting these enables various optional features of the terminal. For
- * example, setting a PNG decoder enables PNG image support in the Kitty
- * Graphics Protocol.
+ * Some have a default. For example, the library decodes PNG images for the
+ * Kitty Graphics Protocol by itself, unless another PNG decoder is set.
  *
  * Use ghostty_sys_set() with a `GhosttySysOption` to install or clear
- * an implementation. Passing NULL as the value clears the implementation
- * and disables the corresponding feature.
+ * an implementation. Passing NULL as the value clears the implementation.
+ * See each option for what that does.
  *
  * ## Example
  *
@@ -202,11 +201,21 @@ typedef enum GHOSTTY_ENUM_TYPED {
     GHOSTTY_SYS_OPT_USERDATA = 0,
 
     /**
-     * Set the PNG decode function.
+     * Override the PNG decode function.
      *
-     * When set, the terminal can accept PNG images via the Kitty
-     * Graphics Protocol. When cleared (NULL value), PNG decoding is
-     * unsupported and PNG image data will be rejected.
+     * By default, the library decodes the PNG images that it gets via the
+     * Kitty Graphics Protocol with Wuffs, like Ghostty itself. Keep the
+     * default if a Ghostty surface processes the same output or restores
+     * snapshots of the terminal. Decoders differ in which broken images they
+     * accept, so with another one the images and the responses to the program
+     * can differ from those of the surface.
+     *
+     * When set, it is used instead of the default. When cleared (NULL
+     * value), PNG decoding is unsupported and PNG image data will be
+     * rejected. The default can't be restored.
+     *
+     * Builds without Kitty graphics have no default and never call this. See
+     * GHOSTTY_BUILD_INFO_KITTY_GRAPHICS.
      *
      * Input type: GhosttySysDecodePngFn (function pointer, or NULL)
      */

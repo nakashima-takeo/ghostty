@@ -39,9 +39,9 @@ extern "C" {
  * ## Setting Up
  *
  * Kitty graphics are off until you give the terminal a storage limit
- * with @ref GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT. To accept PNG
- * images, also install a PNG decoder with ghostty_sys_set() and
- * @ref GHOSTTY_SYS_OPT_DECODE_PNG, as in this example:
+ * with @ref GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT. PNG images are
+ * decoded by the library. To use another decoder, install it with
+ * ghostty_sys_set() and @ref GHOSTTY_SYS_OPT_DECODE_PNG, as in this example:
  *
  * @snippet c-vt-kitty-graphics/src/main.c kitty-graphics-decode-png
  *

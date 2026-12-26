@@ -15,8 +15,14 @@ const build_options = @import("terminal_options");
 /// Decode PNG data into RGBA pixels. If null, PNG decoding is unsupported
 /// and the exact semantics are up to callers. For example, the Kitty Graphics
 /// Protocol will work but cannot accept PNG images.
+///
+/// The default is the same for Ghostty and libghostty-vt. Decoders differ in
+/// which broken images they accept, so terminals that process the same output
+/// only stay the same if they share one.
 pub var decode_png: ?DecodePngFn = png: {
-    if (build_options.artifact == .lib) break :png null;
+    // Wuffs is only a dependency of libghostty-vt with Kitty graphics, and
+    // nothing else decodes images.
+    if (!build_options.kitty_graphics) break :png null;
     break :png &decodePngWuffs;
 };
 
@@ -73,6 +79,46 @@ pub const RandomSecureFn = *const fn ([]u8) RandomSecureError!void;
 pub fn randomSecure(io: std.Io, buffer: []u8) std.Io.RandomSecureError!void {
     if (random_secure) |func| return func(buffer);
     return io.randomSecure(buffer);
+}
+
+test "decode_png: default" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const wuffs = @import("wuffs");
+    try testing.expect(decode_png != null);
+    const decode = decode_png.?;
+
+    const png = @embedFile("kitty/testdata/image-png-none-50x76-2147483647-raw.data");
+    const image = try decode(alloc, png);
+    defer alloc.free(image.data);
+    try testing.expectEqual(50, image.width);
+    try testing.expectEqual(76, image.height);
+    try testing.expectEqual(50 * 76 * 4, image.data.len);
+    try testing.expectEqualSlices(u8, &.{ 0x2B, 0x2F, 0x37, 0xFF }, image.data[0..4]);
+
+    // The end is missing. The compressed data is at 56 to 70.
+    try testing.expectError(error.InvalidData, decode(alloc, png[0..64]));
+
+    // The compressed data starts with an invalid block type. The checksum of
+    // the chunk is valid.
+    var corrupt = png.*;
+    corrupt[58] |= 0b110;
+    std.mem.writeInt(u32, corrupt[70..74], std.hash.Crc32.hash(corrupt[52..70]), .big);
+    try testing.expectError(error.InvalidData, decode(alloc, &corrupt));
+
+    // A valid image, but not a PNG.
+    const zeroes: [15]u8 = @splat(0);
+    const jpeg = "\xFF\xD8" ++
+        "\xFF\xDB\x00\x43\x00" ++ @as([64]u8, @splat(1)) ++
+        "\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00" ++
+        "\xFF\xC4\x00\x14\x00\x01" ++ zeroes ++ "\x00" ++
+        "\xFF\xC4\x00\x14\x10\x01" ++ zeroes ++ "\x00" ++
+        "\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00\x3F" ++
+        "\xFF\xD9";
+    alloc.free((try wuffs.jpeg.decode(alloc, jpeg)).data);
+    try testing.expectError(error.InvalidData, decode(alloc, jpeg));
 }
 
 test "randomSecure: override is preferred over the Io" {

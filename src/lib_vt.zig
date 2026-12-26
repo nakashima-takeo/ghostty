@@ -31,9 +31,8 @@ const terminal = @import("terminal/main.zig");
 /// libraries, while still allowing rich functionality that may require
 /// external libraries (e.g. image decoding or regular expresssions).
 ///
-/// Setting these will enable various features of the terminal package.
-/// For example, setting a PNG decoder will enable support for PNG images in
-/// the Kitty Graphics Protocol.
+/// Some have a default. For example, Wuffs decodes PNG images for the Kitty
+/// Graphics Protocol, unless another decoder is set.
 ///
 /// Additional functionality will be added here over time as needed.
 pub const sys = terminal.sys;

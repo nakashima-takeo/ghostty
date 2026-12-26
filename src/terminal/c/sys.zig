@@ -296,15 +296,18 @@ pub fn logStderr(
 }
 
 test "set decode_png with null clears" {
-    // Start from a known state.
-    global.decode_png = null;
-    terminal_sys.decode_png = null;
+    const default = terminal_sys.decode_png;
+    defer terminal_sys.decode_png = default;
 
     try std.testing.expectEqual(Result.success, set(.decode_png, null));
     try std.testing.expect(terminal_sys.decode_png == null);
 }
 
 test "set decode_png installs wrapper" {
+    const default = terminal_sys.decode_png;
+    defer terminal_sys.decode_png = default;
+    defer _ = set(.decode_png, null);
+
     const S = struct {
         fn decode(_: ?*anyopaque, _: *const CAllocator, _: [*]const u8, _: usize, out: *Image) callconv(lib.calling_conv) bool {
             out.* = .{ .width = 1, .height = 1, .data = null, .data_len = 0 };
@@ -316,7 +319,10 @@ test "set decode_png installs wrapper" {
         .decode_png,
         @ptrCast(&S.decode),
     ));
-    try std.testing.expect(terminal_sys.decode_png != null);
+    try std.testing.expectEqual(
+        @as(?terminal_sys.DecodePngFn, &decodePngWrapper),
+        terminal_sys.decode_png,
+    );
 
     // Clear it again.
     try std.testing.expectEqual(Result.success, set(.decode_png, null));
@@ -324,6 +330,9 @@ test "set decode_png installs wrapper" {
 }
 
 test "decode_png output is zeroed before the callback" {
+    const default = terminal_sys.decode_png;
+    defer terminal_sys.decode_png = default;
+
     const S = struct {
         var seen: ?Image = null;
         fn decode(_: ?*anyopaque, _: *const CAllocator, _: [*]const u8, _: usize, out: *Image) callconv(lib.calling_conv) bool {
