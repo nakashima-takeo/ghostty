@@ -1494,6 +1494,7 @@ pub const Option = enum(c_int) {
     visible = 49,
     prompt_redraw = 50,
     pwd_local_only = 51,
+    cursor_blink_ignore_mode = 52,
 
     /// Input type expected for setting the option.
     pub fn InType(comptime self: Option) type {
@@ -1531,6 +1532,7 @@ pub const Option = enum(c_int) {
             .resize_pull_scrollback,
             .clipboard_external,
             .pwd_local_only,
+            .cursor_blink_ignore_mode,
             .visible,
             => ?*const bool,
             .kitty_image_medium_temp_file => ?*const lib.String,
@@ -1787,6 +1789,8 @@ fn setTyped(
         .visible => wrapper.terminal.flags.visible =
             if (value) |ptr| ptr.* else true,
         .pwd_local_only => wrapper.stream.handler.pwd_local_only =
+            if (value) |ptr| ptr.* else false,
+        .cursor_blink_ignore_mode => wrapper.stream.handler.cursor_blink_ignore_mode =
             if (value) |ptr| ptr.* else false,
         .prompt_redraw => wrapper.terminal.flags.shell_redraws_prompt =
             (if (value) |ptr| ptr.* else PromptRedraw.none).toZig() orelse
@@ -4697,6 +4701,64 @@ test "set pwd local only" {
     // NULL restores the default.
     try testing.expectEqual(Result.success, set(t, .pwd_local_only, null));
     try testing.expectEqualStrings(remote, S.report(t, remote).?);
+}
+
+test "set cursor blink ignore mode" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        20,
+        5,
+    ));
+    defer free(t);
+
+    const S = struct {
+        var buffer: [64]u8 = undefined;
+        var len: usize = 0;
+        fn writePty(_: Terminal, _: ?*anyopaque, ptr: [*]const u8, n: usize) callconv(lib.calling_conv) void {
+            @memcpy(buffer[len..][0..n], ptr[0..n]);
+            len += n;
+        }
+
+        /// Returns the replies to DECRQM and DECRQSS after the given output.
+        fn query(t_: Terminal, comptime output: []const u8) []const u8 {
+            const seq = output ++ "\x1B[?12$p" ++ "\x1BP$q q\x1B\\";
+            len = 0;
+            vt_write(t_, seq, seq.len);
+            return buffer[0..len];
+        }
+    };
+    try testing.expectEqual(Result.success, set(t, .write_pty, @ptrCast(&S.writePty)));
+
+    const steady = "\x1B[?12;2$y" ++ "\x1BP1$r6 q\x1B\\";
+    const blinking = "\x1B[?12;1$y" ++ "\x1BP1$r5 q\x1B\\";
+
+    // A blinking bar, followed by what many terminfo entries have for cnorm.
+    const cnorm = "\x1B[5 q" ++ "\x1B[?12l\x1B[?25h";
+    try testing.expectEqualStrings(steady, S.query(t, cnorm));
+
+    const enabled = true;
+    try testing.expectEqual(Result.success, set(t, .cursor_blink_ignore_mode, &enabled));
+    try testing.expectEqualStrings(blinking, S.query(t, cnorm));
+    try testing.expectEqualStrings(steady, S.query(t, "\x1B[6 q" ++ "\x1B[?12h"));
+
+    // The surface of Ghostty doesn't ignore it if the mode is restored.
+    try testing.expectEqualStrings(blinking, S.query(t, "\x1B[5 q" ++ "\x1B[?12s"));
+    try testing.expectEqualStrings(blinking, S.query(t, "\x1B[6 q" ++ "\x1B[?12r"));
+
+    // It only applies to programs.
+    try testing.expectEqual(Result.success, set(t, .mode, &ModeConfig{
+        .mode = @bitCast(modes.ModeTag{ .value = 12, .ansi = false }),
+        .value = false,
+    }));
+    try testing.expectEqualStrings(steady, S.query(t, ""));
+
+    // A full reset keeps the option, and NULL restores the default.
+    reset(t);
+    try testing.expectEqualStrings(blinking, S.query(t, cnorm));
+    try testing.expectEqual(Result.success, set(t, .cursor_blink_ignore_mode, null));
+    try testing.expectEqualStrings(steady, S.query(t, cnorm));
 }
 
 test "set prompt redraw" {

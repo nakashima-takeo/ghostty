@@ -114,8 +114,10 @@ extern "C" {
  * the title, the pwd, the default colors, the default cursor style and blink,
  * the modes and their defaults, the scrollback limits, and
  * GHOSTTY_TERMINAL_OPT_PROMPT_REDRAW. A restored terminal has the built-in
- * default of any other option, unless there's a decoder option for it. Set
- * these options again, including the callbacks, before writing to it.
+ * default of any other option, such as
+ * GHOSTTY_TERMINAL_OPT_CURSOR_BLINK_IGNORE_MODE, unless there's a decoder
+ * option for it. Set these options again, including the callbacks, before
+ * writing to it.
  *
  * READY separates the renderable prefix through CONTINUATION from history.
  * FINISH terminates the record sequence. Both are empty records protected by

@@ -2886,6 +2886,32 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: bool*
    */
   GHOSTTY_TERMINAL_OPT_PWD_LOCAL_ONLY = 51,
+
+  /**
+   * Set whether to ignore when a program turns cursor blinking on or off with
+   * DEC mode 12.
+   *
+   * Ghostty ignores it if the "cursor-style-blink" configuration has a value.
+   * Only DECSCUSR (CSI q) changes whether the cursor blinks then. Otherwise a
+   * program that uses the "cnorm" capability of terminfo, which resets the
+   * mode for many terminals, would stop the blinking for good.
+   *
+   * Set this to true in that case if a Ghostty surface processes the same
+   * output or restores snapshots of this terminal. If the configuration has no
+   * value, leave it at false. Also set
+   * GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, which is independent of this.
+   *
+   * This only applies to setting and resetting the mode from then on, and not
+   * to GHOSTTY_TERMINAL_OPT_MODE. As in Ghostty, a program that saved the mode
+   * (XTSAVE) can still restore it (XTRESTORE). It is preserved across a full
+   * reset (RIS), but it isn't part of a snapshot. Set it again for a terminal
+   * that was restored from one.
+   *
+   * A NULL value pointer resets to the built-in default of false.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_CURSOR_BLINK_IGNORE_MODE = 52,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 

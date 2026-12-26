@@ -1279,7 +1279,9 @@ GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
 //
 // - "cursor-style-blink" is a bool. If it has no value then the cursor blinks,
 //   but NULL for GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK means that it
-//   doesn't. Pass true in that case.
+//   doesn't. Pass true in that case. If it has a value, true or false, then
+//   the surface ignores DEC mode 12. Set
+//   GHOSTTY_TERMINAL_OPT_CURSOR_BLINK_IGNORE_MODE to true for that.
 //
 // - "vt-xt-checksum-extension" is an unsigned int with the bits 1 (negate),
 //   2 (attributes), 4 (trim), 8 (undrawn), and 16 (full). The first three have

@@ -123,6 +123,11 @@ pub const Handler = struct {
     /// what Ghostty does, but it needs the name of the host.
     pwd_local_only: bool = false,
 
+    /// True to ignore when DEC mode 12 is set or reset, so that DECSCUSR
+    /// decides whether the cursor blinks. This is what Ghostty does if
+    /// `cursor-style-blink` is configured.
+    cursor_blink_ignore_mode: bool = false,
+
     /// Called for escape sequences this library does not implement, so you
     /// can implement them yourself. See `UnknownSequence` for the kinds of
     /// sequences that are reported.
@@ -2037,6 +2042,8 @@ pub const Handler = struct {
     }
 
     fn setMode(self: *Handler, mode: modes.Mode, enabled: bool) !void {
+        if (mode == .cursor_blinking and self.cursor_blink_ignore_mode) return;
+
         // Synchronized output is reported as a render hold. We only report
         // real changes. Reporting a set during a hold would be harmful
         // because the screen is half-drawn at that point and the callback
