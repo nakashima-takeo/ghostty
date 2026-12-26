@@ -45,7 +45,7 @@ pub const Config = struct {
     clear: *const fn (userdata: ?*anyopaque) callconv(.c) void,
 
     /// The user reset the terminal, so the owner of the pty must call
-    /// `Terminal.fullReset` on its copy.
+    /// `ghostty_terminal_reset` on its copy.
     reset: *const fn (userdata: ?*anyopaque) callconv(.c) void,
 
     /// The C representation. A callback can only be missing here, so that

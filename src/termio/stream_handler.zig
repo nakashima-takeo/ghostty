@@ -170,6 +170,16 @@ pub const StreamHandler = struct {
         self.messageWriterAlways(.{ .color_scheme_report = .{ .force = false } });
     }
 
+    /// Reset what isn't part of the terminal after the user reset it. What a
+    /// program was allowed to do with the clipboard, or has started to write
+    /// to it, must not outlive that.
+    pub fn terminalReset(self: *StreamHandler) void {
+        self.kittyClipboardWriteAbort();
+        self.kitty_clipboard_grants.deinit(self.alloc);
+        self.kitty_clipboard_grants = .{};
+        self.setMouseShape(.text) catch unreachable;
+    }
+
     /// This queues a render operation with the renderer thread. The render
     /// isn't guaranteed to happen immediately but it will happen as soon as
     /// practical.

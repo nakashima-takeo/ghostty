@@ -777,14 +777,18 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
     try self.queueWrite(td, &[_]u8{0x0C}, false);
 }
 
-/// Reset the terminal for the user, as opposed to for the program.
-pub fn reset(self: *Termio) void {
+/// Reset the terminal for the user, as opposed to for the program. Returns
+/// whether linefeed mode is enabled now, since the IO thread has a copy.
+pub fn reset(self: *Termio) bool {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     self.terminal.fullReset();
 
     // The backend may keep a copy of the terminal.
     self.backend.reset();
+
+    self.terminal_stream.handler.terminalReset();
+    return self.terminal.modes.get(.linefeed);
 }
 
 /// Scroll the viewport
@@ -1305,15 +1309,30 @@ test "external: reset" {
     defer t.destroy();
 
     t.io.processOutput("1\x1B[?1049h\x1B[?2004h2");
-    t.io.reset();
+    try std.testing.expect(!t.io.reset());
     try t.expectScreen("");
     try std.testing.expect(!t.io.terminal.modes.get(.bracketed_paste));
     try std.testing.expectEqual(1, t.resets);
     try t.expectWritten("");
+    try std.testing.expect(t.surfaceMessage() == null);
+
+    // This also ends what isn't part of the terminal.
+    t.io.processOutput("\x1B[20h" ++ "\x1B]22;pointer\x1B\\" ++ "\x1B]5522;type=write\x1B\\");
+    try std.testing.expectEqual(.pointer, t.surfaceMessage().?.set_mouse_shape);
+    try t.io.kittyClipboardGrant("pw", .read);
+    const handler = &t.io.terminal_stream.handler;
+    try std.testing.expect(handler.kitty_clipboard_write != null);
+    try std.testing.expect(!t.io.reset());
+    try std.testing.expectEqual(.text, t.io.terminal.mouse_shape);
+    try std.testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+    try std.testing.expect(t.surfaceMessage() == null);
+    try std.testing.expect(handler.kitty_clipboard_write == null);
+    try std.testing.expectEqual(0, handler.kitty_clipboard_grants.entries.items.len);
+    try std.testing.expectEqual(2, t.resets);
 
     // The program did this one, so the owner of the pty sees it too.
     t.io.processOutput("\x1Bc");
-    try std.testing.expectEqual(1, t.resets);
+    try std.testing.expectEqual(2, t.resets);
 }
 
 test "external: configured input is not sent" {
