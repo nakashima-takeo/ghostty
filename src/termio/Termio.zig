@@ -1353,6 +1353,47 @@ test "external: reset" {
     try std.testing.expectEqual(2, t.resets);
 }
 
+test "external: reset doesn't wait for the app" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    t.io.processOutput("a" ++ "\x1B]22;pointer\x1B\\");
+    while (t.io.surface_mailbox.push(
+        .{ .set_mouse_shape = .pointer },
+        .{ .instant = {} },
+    ) > 0) {}
+
+    var done: std.atomic.Value(bool) = .init(false);
+    const thread = try std.Thread.spawn(.{}, struct {
+        fn main(io: *Termio, done_: *std.atomic.Value(bool)) void {
+            _ = io.reset();
+            done_.store(true, .release);
+        }
+    }.main, .{ &t.io, &done });
+
+    // If it waits, make space so that this fails instead of never ending.
+    const waited = while (!done.load(.acquire)) {
+        t.app_mailbox.mutex.lockUncancelable(global.io());
+        defer t.app_mailbox.mutex.unlock(global.io());
+        if (t.app_mailbox.not_full_waiters > 0) break true;
+    } else false;
+    if (waited) _ = t.surfaceMessage();
+    thread.join();
+    try std.testing.expect(!waited);
+
+    // The surface wasn't told about another shape, so there must not be one.
+    try t.expectScreen("");
+    try std.testing.expectEqual(.pointer, t.io.terminal.mouse_shape);
+    while (t.surfaceMessage()) |msg| {
+        try std.testing.expectEqual(.pointer, msg.set_mouse_shape);
+    }
+
+    // With space, the next reset changes both.
+    _ = t.io.reset();
+    try std.testing.expectEqual(.text, t.io.terminal.mouse_shape);
+    try std.testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+}
+
 test "external: configured input is not sent" {
     const t: *TestExternal = try .create(&struct {
         fn func(config: *configpkg.Config) !void {

@@ -177,7 +177,15 @@ pub const StreamHandler = struct {
         self.kittyClipboardWriteAbort();
         self.kitty_clipboard_grants.deinit(self.alloc);
         self.kitty_clipboard_grants = .{};
-        self.setMouseShape(.text) catch unreachable;
+
+        // This runs on the IO thread, and the app thread waits for that one
+        // while it closes the surface. It doesn't read its mailbox then, so
+        // we must not wait for space in there. If there's none, the terminal
+        // keeps the shape too, since it's still the one that is shown.
+        if (self.terminal.mouse_shape != .text and self.surface_mailbox.push(
+            .{ .set_mouse_shape = .text },
+            .{ .instant = {} },
+        ) > 0) self.terminal.mouse_shape = .text;
     }
 
     /// This queues a render operation with the renderer thread. The render
