@@ -523,12 +523,20 @@ typedef void (*ghostty_surface_external_reset_cb)(void*);
 // OSC 5522). It reports changes of its own focus, visibility, and color
 // scheme.
 //
+// Both have to agree on the width of text. For libghostty-vt, set the default
+// of mode 2027 with GHOSTTY_TERMINAL_OPT_MODE_DEFAULT. It has to be true if
+// the "grapheme-width-method" configuration is "unicode", and false if it's
+// "legacy".
+//
 // All callbacks are required, otherwise ghostty_surface_new fails. The
 // struct is copied, but userdata must outlive the surface.
 //
 // The callbacks are called on a thread of the surface, possibly while it
 // holds locks. They must copy what they need and return, without calling any
-// function of the surface and without waiting for the pty.
+// function of the surface and without waiting for the pty. If a callback takes
+// a lock of the embedder, no thread may hold that lock while it calls a
+// function of the surface, such as ghostty_surface_process_output. Both could
+// wait for each other forever.
 typedef struct {
   void* userdata;
 
@@ -539,6 +547,11 @@ typedef struct {
   // the columns, the rows, and the width and height of a cell in pixels, like
   // for ghostty_terminal_resize. This is also called if only the size of a
   // cell changed, but not before the first call to ghostty_surface_set_size.
+  //
+  // This is called shortly after ghostty_surface_set_size. From then on, the
+  // surface processes output with the new size. Output that the owner's copy
+  // processed with another size may be wrapped differently there. That lasts
+  // until the surface gets another snapshot.
   ghostty_surface_external_resize_cb resize_cb;
 
   // The user cleared the screen and scrollback, for example with Cmd+K. Clear
@@ -582,6 +595,12 @@ typedef struct {
 
   // The working directory, or NULL for the one of the process that starts the
   // command. A surface falls back to the latter if it can't be accessed.
+  //
+  // Give it to the owner's copy of the terminal with GHOSTTY_TERMINAL_OPT_PWD,
+  // as a URL with a percent-encoded path, such as file://localhost/a%20b. The
+  // surface gets it with a snapshot. Without it, links with a relative path
+  // can't be opened until the program reports a working directory. As with one
+  // from the program, the surface uses it as the title if there's no other.
   const char* working_directory;
 
   // The title to show until the surface sets another one with
@@ -1398,7 +1417,12 @@ GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, 
 //
 // The size is the one that was last given to ghostty_surface_set_size, even if
 // resize_cb wasn't called for it yet. Before the first of these calls, the
-// terminal has the size of the snapshot.
+// terminal has the size of the snapshot. Tell the owner the size of the surface
+// first, so that it can resize its copy before it takes the snapshot.
+// Otherwise the output that follows may be wrapped differently, see resize_cb.
+//
+// A clipboard write (OSC 5522) consists of several sequences. If the program
+// has only sent some of them, the write is lost and the program gets no reply.
 GHOSTTY_API bool ghostty_surface_restore_snapshot(ghostty_surface_t, const char*, uintptr_t);
 
 // Set whether the program is reading a password, which changes the cursor.

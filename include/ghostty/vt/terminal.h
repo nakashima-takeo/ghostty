@@ -2302,6 +2302,11 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * The string data is copied into the terminal. A NULL value pointer
    * clears the pwd (equivalent to setting an empty string).
    *
+   * Any string is stored as it is, like one that a program reports. Use a URL
+   * with a percent-encoded path, such as file://localhost/a%20b, if a Ghostty
+   * surface restores a snapshot of this terminal. The surface ignores a path
+   * that isn't a URL.
+   *
    * Input type: GhosttyString*
    */
   GHOSTTY_TERMINAL_OPT_PWD = 10,

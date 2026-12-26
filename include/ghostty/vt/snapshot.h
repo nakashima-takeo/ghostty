@@ -110,6 +110,13 @@ extern "C" {
  * +------------------------------------------+
  * @endcode
  *
+ * Only some of the options of ghostty_terminal_set() are part of a snapshot:
+ * the title, the pwd, the default colors, the default cursor style and blink,
+ * the modes and their defaults, the scrollback limits, and
+ * GHOSTTY_TERMINAL_OPT_PROMPT_REDRAW. A restored terminal has the built-in
+ * default of any other option, unless there's a decoder option for it. Set
+ * these options again, including the callbacks, before writing to it.
+ *
  * READY separates the renderable prefix through CONTINUATION from history.
  * FINISH terminates the record sequence. Both are empty records protected by
  * CRC32C, like every other record. Declared record counts, tags, and strict
