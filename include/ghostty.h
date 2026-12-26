@@ -1224,6 +1224,13 @@ GHOSTTY_API void ghostty_config_load_file(ghostty_config_t, const char*);
 GHOSTTY_API void ghostty_config_load_default_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_load_recursive_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
+
+// Get the value of a key. Returns false if the key doesn't exist, has no value,
+// or has a type that isn't supported yet.
+//
+// A limit such as "scrollback-limit-bytes" is a size_t and has no value if it's
+// "unlimited". Options of libghostty-vt such as
+// GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES take NULL for that.
 GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
 GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
                                                               const char*,

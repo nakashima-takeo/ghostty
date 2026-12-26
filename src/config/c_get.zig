@@ -42,6 +42,11 @@ fn getValue(ptr_raw: *anyopaque, value: anytype) bool {
             ptr.* = @intCast(value);
         },
 
+        usize => {
+            const ptr: *usize = @ptrCast(@alignCast(ptr_raw));
+            ptr.* = value;
+        },
+
         i16 => {
             const ptr: *c_short = @ptrCast(@alignCast(ptr_raw));
             ptr.* = @intCast(value);
@@ -65,6 +70,11 @@ fn getValue(ptr_raw: *anyopaque, value: anytype) bool {
             },
 
             .@"struct" => |info| {
+                // A limit has no value if it's unlimited.
+                if (@hasDecl(T, "optional")) {
+                    return getValue(ptr_raw, value.optional());
+                }
+
                 // If the struct implements cval then we call then.
                 if (@hasDecl(T, "cval")) {
                     const PtrT = @typeInfo(@TypeOf(T.cval)).@"fn".return_type.?;
@@ -237,4 +247,27 @@ test "c_get: split-preserve-zoom" {
     c.@"split-preserve-zoom".navigation = true;
     try testing.expect(get(&c, .@"split-preserve-zoom", @ptrCast(&bits)));
     try testing.expectEqual(@as(c_uint, 1), bits);
+}
+
+test "c_get: limit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var c = try Config.default(alloc);
+    defer c.deinit();
+
+    inline for (.{ .@"scrollback-limit-bytes", .@"scrollback-limit-lines" }) |k| {
+        var cval: usize = undefined;
+        @field(c, @tagName(k)) = .{ .value = 0 };
+        try testing.expect(get(&c, k, &cval));
+        try testing.expectEqual(0, cval);
+
+        @field(c, @tagName(k)) = try .parseCLI("123");
+        try testing.expect(get(&c, k, &cval));
+        try testing.expectEqual(123, cval);
+
+        @field(c, @tagName(k)) = try .parseCLI("unlimited");
+        try testing.expect(!get(&c, k, &cval));
+        try testing.expectEqual(123, cval);
+    }
 }
