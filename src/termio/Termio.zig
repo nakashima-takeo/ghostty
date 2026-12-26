@@ -1497,6 +1497,34 @@ test "external: restore snapshot while a resize is delayed" {
     try t.expectScreen(expected);
 }
 
+test "external: restore snapshot keeps how a prompt is redrawn" {
+    const testing = std.testing;
+    const Case = struct { []const u8, []const u8 };
+    for ([_]Case{
+        .{ "\x1B]133;A;redraw=0\x1B\\", "a\nb" },
+        .{ "\x1B]133;A;redraw=1\x1B\\", "" },
+        .{ "\x1B]133;A;redraw=last\x1B\\", "a" },
+    }) |case| {
+        const output = try std.mem.concat(
+            testing.allocator,
+            u8,
+            &.{ case[0], "a\r\nb\x1B]133;B\x1B\\" },
+        );
+        defer testing.allocator.free(output);
+        const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, output, .ground);
+        defer testing.allocator.free(snapshot);
+
+        const t: *TestExternal = try .create(null);
+        defer t.destroy();
+        try t.io.restoreSnapshot(snapshot);
+        try t.expectScreen("a\nb");
+        const size = TestExternal.testSize(30, 5);
+        t.io.queueResize(size);
+        try t.io.resize(&t.thread_data, size);
+        try t.expectScreen(case[1]);
+    }
+}
+
 test "external: restore snapshot keeps the scrollback limits" {
     const testing = std.testing;
     const line = @as([40]u8, @splat('a')) ++ "\r\n";

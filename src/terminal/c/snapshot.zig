@@ -1097,6 +1097,60 @@ test "snapshot C API full round trip restores continuation" {
     ));
 }
 
+test "snapshot round trip keeps how a prompt is redrawn" {
+    const prompt = "\x1B]133;A\x1B\\a\r\nb\x1B]133;B\x1B\\";
+    const Case = struct { terminal_c.PromptRedraw, []const u8 };
+    for ([_]Case{
+        .{ .none, "a\nb" },
+        .{ .full, "" },
+        .{ .last_line, "a" },
+    }) |case| {
+        var source: terminal_c.Terminal = null;
+        try testing.expectEqual(Result.success, terminal_c.new(
+            &lib.alloc.test_allocator,
+            &source,
+            20,
+            5,
+        ));
+        defer terminal_c.free(source);
+        try testing.expectEqual(
+            Result.success,
+            terminal_c.set(source, .prompt_redraw, &case[0]),
+        );
+        terminal_c.vt_write(source, prompt, prompt.len);
+
+        var encoded_ptr: ?[*]u8 = null;
+        var encoded_len: usize = 0;
+        try testing.expectEqual(Result.success, encode_alloc(
+            source,
+            &lib.alloc.test_allocator,
+            &encoded_ptr,
+            &encoded_len,
+        ));
+        const encoded = encoded_ptr.?[0..encoded_len];
+        defer lib.alloc.default(&lib.alloc.test_allocator).free(encoded);
+
+        var decoder: Decoder = null;
+        try testing.expectEqual(Result.success, decoder_new_buf(
+            &lib.alloc.test_allocator,
+            &decoder,
+            encoded.ptr,
+            encoded.len,
+        ));
+        defer decoder_free(decoder);
+        var restored: terminal_c.Terminal = null;
+        try testing.expectEqual(Result.success, decoder_decode(decoder, &restored));
+        defer terminal_c.free(restored);
+
+        for ([_]terminal_c.Terminal{ source, restored }) |t| {
+            try testing.expectEqual(Result.success, terminal_c.resize(t, 30, 5, 10, 20));
+            const str = try terminal_c.zigTerminal(t).?.plainString(testing.allocator);
+            defer testing.allocator.free(str);
+            try testing.expectEqualStrings(case[1], str);
+        }
+    }
+}
+
 test "snapshot decoder retains every supported continuation class" {
     const cases = [_]struct {
         name: []const u8,
