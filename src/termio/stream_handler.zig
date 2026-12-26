@@ -240,6 +240,7 @@ pub const StreamHandler = struct {
             .inspector,
             .resize,
             .clear_screen,
+            .reset,
             .scroll_viewport,
             .selection_scroll,
             .jump_to_prompt,

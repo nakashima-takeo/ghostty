@@ -44,6 +44,10 @@ pub const Config = struct {
     /// pty must call `Terminal.clearScreen` on its copy of the terminal.
     clear: *const fn (userdata: ?*anyopaque) callconv(.c) void,
 
+    /// The user reset the terminal, so the owner of the pty must call
+    /// `Terminal.fullReset` on its copy.
+    reset: *const fn (userdata: ?*anyopaque) callconv(.c) void,
+
     /// The C representation. A callback can only be missing here, so that
     /// forgetting one is an error rather than a call to a null pointer.
     ///
@@ -53,6 +57,7 @@ pub const Config = struct {
         write_cb: ?@FieldType(Config, "write") = null,
         resize_cb: ?@FieldType(Config, "resize") = null,
         clear_cb: ?@FieldType(Config, "clear") = null,
+        reset_cb: ?@FieldType(Config, "reset") = null,
 
         pub fn config(self: C) error{MissingCallback}!Config {
             return .{
@@ -60,6 +65,7 @@ pub const Config = struct {
                 .write = self.write_cb orelse return error.MissingCallback,
                 .resize = self.resize_cb orelse return error.MissingCallback,
                 .clear = self.clear_cb orelse return error.MissingCallback,
+                .reset = self.reset_cb orelse return error.MissingCallback,
             };
         }
     };
@@ -148,6 +154,10 @@ pub fn clearScreen(self: *External) void {
     self.config.clear(self.config.userdata);
 }
 
+pub fn reset(self: *External) void {
+    self.config.reset(self.config.userdata);
+}
+
 pub fn queueWrite(self: *External, data: []const u8, linefeed: bool) void {
     // If the command exited then we don't send any more writes.
     if (self.exited.load(.acquire)) return;
@@ -188,6 +198,7 @@ const TestWriter = struct {
             .write = TestWriter.write,
             .resize = undefined,
             .clear = undefined,
+            .reset = undefined,
         });
     }
 
@@ -240,6 +251,7 @@ test "C config requires all callbacks" {
         fn write(_: ?*anyopaque, _: [*]const u8, _: usize) callconv(.c) void {}
         fn resize(_: ?*anyopaque, _: u16, _: u16, _: u32, _: u32) callconv(.c) void {}
         fn clear(_: ?*anyopaque) callconv(.c) void {}
+        fn reset(_: ?*anyopaque) callconv(.c) void {}
     };
 
     var c: Config.C = .{ .write_cb = Callbacks.write };
@@ -247,5 +259,7 @@ test "C config requires all callbacks" {
     c.resize_cb = Callbacks.resize;
     try testing.expectError(error.MissingCallback, c.config());
     c.clear_cb = Callbacks.clear;
+    try testing.expectError(error.MissingCallback, c.config());
+    c.reset_cb = Callbacks.reset;
     _ = try c.config();
 }

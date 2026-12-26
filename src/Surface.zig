@@ -5182,11 +5182,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }
         },
 
-        .reset => {
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            self.renderer_state.terminal.fullReset();
-        },
+        .reset => self.queueIo(.{ .reset = {} }, .unlocked),
 
         .start_search => {
             // To save resources, we don't actually start a search here,

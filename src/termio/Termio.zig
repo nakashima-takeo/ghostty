@@ -777,6 +777,16 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
     try self.queueWrite(td, &[_]u8{0x0C}, false);
 }
 
+/// Reset the terminal for the user, as opposed to for the program.
+pub fn reset(self: *Termio) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    self.terminal.fullReset();
+
+    // The backend may keep a copy of the terminal.
+    self.backend.reset();
+}
+
 /// Scroll the viewport
 pub fn scrollViewport(
     self: *Termio,
@@ -1003,6 +1013,9 @@ const TestExternal = struct {
     /// The number of times that the user cleared the screen.
     cleared: usize,
 
+    /// The number of times that the user reset the terminal.
+    resets: usize,
+
     fn create(config_fn: ?*const fn (*configpkg.Config) anyerror!void) !*TestExternal {
         const alloc = testing.allocator;
         const self = try alloc.create(TestExternal);
@@ -1011,6 +1024,7 @@ const TestExternal = struct {
         self.written = .empty;
         self.resized = null;
         self.cleared = 0;
+        self.resets = 0;
 
         self.config = try .default(alloc);
         errdefer self.config.deinit();
@@ -1041,6 +1055,7 @@ const TestExternal = struct {
                 .write = write,
                 .resize = resizePty,
                 .clear = clear,
+                .reset = resetTerminal,
             }) },
             .mailbox = mailbox,
             .renderer_state = &self.renderer_state,
@@ -1110,6 +1125,11 @@ const TestExternal = struct {
     fn clear(ud: ?*anyopaque) callconv(.c) void {
         const self: *TestExternal = @ptrCast(@alignCast(ud.?));
         self.cleared += 1;
+    }
+
+    fn resetTerminal(ud: ?*anyopaque) callconv(.c) void {
+        const self: *TestExternal = @ptrCast(@alignCast(ud.?));
+        self.resets += 1;
     }
 
     /// Handle the messages that can write to the pty as the IO thread does
@@ -1278,6 +1298,22 @@ test "external: clear screen" {
     try t.io.clearScreen(td, true);
     try t.expectScreen("a");
     try std.testing.expectEqual(2, t.cleared);
+}
+
+test "external: reset" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    t.io.processOutput("1\x1B[?1049h\x1B[?2004h2");
+    t.io.reset();
+    try t.expectScreen("");
+    try std.testing.expect(!t.io.terminal.modes.get(.bracketed_paste));
+    try std.testing.expectEqual(1, t.resets);
+    try t.expectWritten("");
+
+    // The program did this one, so the owner of the pty sees it too.
+    t.io.processOutput("\x1Bc");
+    try std.testing.expectEqual(1, t.resets);
 }
 
 test "external: configured input is not sent" {

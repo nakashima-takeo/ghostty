@@ -512,6 +512,7 @@ typedef void (*ghostty_surface_external_resize_cb)(void*,
                                                    uint32_t,
                                                    uint32_t);
 typedef void (*ghostty_surface_external_clear_cb)(void*);
+typedef void (*ghostty_surface_external_reset_cb)(void*);
 
 // Connects a surface to a pty that belongs to another process. The surface
 // draws the output it is given and encodes input, but starts no command.
@@ -544,6 +545,10 @@ typedef struct {
   // the owner's copy of the terminal with ghostty_terminal_clear_screen. If
   // the shell has to repaint its prompt, the surface asks it to with write_cb.
   ghostty_surface_external_clear_cb clear_cb;
+
+  // The user reset the terminal. Reset the owner's copy of the terminal with
+  // ghostty_terminal_reset. Nothing is written to the pty for this.
+  ghostty_surface_external_reset_cb reset_cb;
 } ghostty_surface_external_s;
 
 typedef struct {

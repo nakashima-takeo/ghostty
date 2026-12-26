@@ -88,6 +88,15 @@ pub const Backend = union(Kind) {
         }
     }
 
+    /// Called when the user reset the terminal, with the renderer state
+    /// lock held.
+    pub fn reset(self: *Backend) void {
+        switch (self.*) {
+            .exec => {},
+            .external => |*external| external.reset(),
+        }
+    }
+
     pub fn queueWrite(
         self: *Backend,
         alloc: Allocator,

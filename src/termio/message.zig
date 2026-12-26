@@ -59,6 +59,9 @@ pub const Message = union(enum) {
         history: bool,
     },
 
+    /// Reset the terminal.
+    reset: void,
+
     /// Scroll the viewport
     scroll_viewport: terminal.Terminal.ScrollViewport,
 
