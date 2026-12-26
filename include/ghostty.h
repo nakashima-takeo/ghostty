@@ -543,7 +543,8 @@ typedef struct {
 
   // The user cleared the screen and scrollback, for example with Cmd+K. Clear
   // the owner's copy of the terminal with ghostty_terminal_clear_screen. If
-  // the shell has to repaint its prompt, the surface asks it to with write_cb.
+  // the shell has to repaint its prompt, the surface sends it a form feed with
+  // write_cb. The owner must not send another one.
   ghostty_surface_external_clear_cb clear_cb;
 
   // The user reset the terminal. Reset the owner's copy of the terminal with
@@ -1332,7 +1333,8 @@ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 // Call these in the order in which things happen on the pty, one at a time,
 // and never from the thread that calls ghostty_app_tick: they may wait for it
 // to handle earlier notifications. Stop calling them before freeing the
-// surface.
+// surface. If one is still running then, keep calling ghostty_app_tick until it
+// returned, since it may not return otherwise.
 
 // Get what a surface with the given configuration would run, without starting
 // it. The owner of the pty can start this for a surface that has the external
@@ -1368,6 +1370,12 @@ GHOSTTY_API void ghostty_surface_process_output(ghostty_surface_t, const char*, 
 // The surface keeps its own size, configuration, focus, visibility, and
 // password input state. If the program asked for reports of its focus,
 // visibility, or color scheme then the surface sends it the current values.
+//
+// The working directory of the snapshot is only used if it's a file:// or
+// kitty-shell-cwd:// URL whose host is localhost or the name of this host, as
+// if the program reported it. Otherwise the surface has none afterwards. With
+// GHOSTTY_TERMINAL_OPT_PWD_LOCAL_ONLY, the owner's copy ignores the same URLs
+// as the surface does.
 //
 // The size is the one that was last given to ghostty_surface_set_size, even if
 // resize_cb wasn't called for it yet. Before the first of these calls, the

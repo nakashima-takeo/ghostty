@@ -3372,7 +3372,8 @@ GHOSTTY_API void ghostty_terminal_reset(GhosttyTerminal terminal);
  *   - On the alternate screen, this does nothing.
  *   - If the cursor is at a prompt (see OSC 133), everything is cleared,
  *     including the prompt. Send a form feed (0x0C) to the program so that
- *     the shell repaints it.
+ *     the shell repaints it. Whether that is necessary can't be known
+ *     afterwards, so get GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT before.
  *   - Otherwise, everything above the cursor and all Kitty graphics images
  *     are cleared.
  *
