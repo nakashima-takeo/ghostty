@@ -745,8 +745,8 @@ pub fn init(
             .{ .title = title },
         );
     } else if (self.io.backend == .external) {
-        // The owner of the pty started the command, and has the title that
-        // goes with it. See Launch.
+        // The embedder already has the title that goes with the command, and
+        // this may not be the first surface to show it. See Launch.
     } else if ((comptime builtin.target.os.tag == .linux) and
         config.@"_xdg-terminal-exec")
     xdg: {

@@ -584,11 +584,15 @@ typedef struct {
   // command. A surface falls back to the latter if it can't be accessed.
   const char* working_directory;
 
-  // The title until the program sets one, or NULL. This is the name of the
-  // command if it's configured to run directly instead of in a shell, unless
-  // there's a configured title, which the surface sets by itself. Give it to
-  // the owner's copy of the terminal, for example with
-  // GHOSTTY_TERMINAL_OPT_TITLE. A surface gets it with a snapshot.
+  // The title to show until the surface sets another one with
+  // GHOSTTY_ACTION_SET_TITLE, or NULL. This is the name of the command if it's
+  // configured to run directly instead of in a shell, unless there's a
+  // configured title, which the surface sets by itself.
+  //
+  // This is only for the embedder. The owner's copy of the terminal must not
+  // get it, for example with GHOSTTY_TERMINAL_OPT_TITLE. It would count as set
+  // by the program then, and a surface that restores a snapshot with it would
+  // no longer use a changed working directory as the title.
   const char* title;
 
   // What to write to the pty once the command started. Not NULL-terminated.
@@ -1240,6 +1244,18 @@ GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
 //
 // A color such as "cursor-color" is a ghostty_config_color_s and has no value
 // if it's "cell-foreground" or "cell-background".
+//
+// Some values can't be passed on to libghostty-vt as they are:
+//
+// - "cursor-style-blink" is a bool. If it has no value then the cursor blinks,
+//   but NULL for GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK means that it
+//   doesn't. Pass true in that case.
+//
+// - "vt-xt-checksum-extension" is an unsigned int with the bits 1 (negate),
+//   2 (attributes), 4 (trim), 8 (undrawn), and 16 (full). The first three have
+//   the opposite meaning in GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_EXTENSION, where
+//   they turn these off, and the other two are the same. Invert the first
+//   three (value ^ 7) and pass the result as a uint8_t.
 GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
 GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
                                                               const char*,
