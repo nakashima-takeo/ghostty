@@ -655,7 +655,14 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
         self.terminal = restored;
     }
     self.terminal.flags.dirty.clear = true;
+
+    // The configuration replaces the default for whether the cursor blinks,
+    // but not what the program changed with DEC mode 12. The cursor still
+    // counts as the default one then, so applying it would undo that.
+    const blinking = self.terminal.modes.get(.cursor_blinking);
+    const blinking_changed = blinking != (self.terminal.cursor.default_blink orelse true);
     self.applyConfigLocked();
+    if (blinking_changed) self.terminal.modes.set(.cursor_blinking, blinking);
 
     const handler = &self.terminal_stream.handler;
     self.terminal_stream.reset();
@@ -1609,6 +1616,49 @@ test "external: restore snapshot keeps the scrollback limits" {
     try t.io.restoreSnapshot(snapshot);
     t.io.processOutput(output);
     try testing.expectEqual(5, t.io.terminal.screens.get(.primary).?.pages.total_rows);
+}
+
+test "external: restore snapshot keeps the cursor blinking of the program" {
+    const testing = std.testing;
+    inline for ([_]?bool{ null, true, false }) |configured| {
+        const t: *TestExternal = try .create(&struct {
+            fn func(config: *configpkg.Config) !void {
+                config.@"cursor-style-blink" = configured;
+            }
+        }.func);
+        defer t.destroy();
+
+        // The default of the owner can be from an older configuration.
+        const default = configured orelse true;
+        for ([_]struct { ?bool, []const u8, bool }{
+            .{ null, "", default },
+            .{ true, "", default },
+            .{ false, "", default },
+            .{ null, "\x1B[?12l", false },
+            .{ true, "\x1B[?12l", false },
+            .{ false, "\x1B[?12h", true },
+            .{ true, "\x1B[6 q" ++ "\x1B[?12s" ++ "\x1B[0 q" ++ "\x1B[?12r", false },
+            .{ false, "\x1B[5 q" ++ "\x1B[?12s" ++ "\x1B[0 q" ++ "\x1B[?12r", true },
+            .{ true, "\x1B[5 q", true },
+            .{ true, "\x1B[6 q", false },
+            .{ false, "\x1B[5 q", true },
+            .{ false, "\x1B[6 q", false },
+        }) |case| {
+            const owner_default, const output, const expected = case;
+            const snapshot = try testSnapshot(
+                .{ .cols = 20, .rows = 5, .default_cursor_blink = owner_default },
+                output,
+                .ground,
+            );
+            defer testing.allocator.free(snapshot);
+            try t.io.restoreSnapshot(snapshot);
+            try testing.expectEqual(expected, t.io.terminal.modes.get(.cursor_blinking));
+
+            // The program can still return to the default, which is ours.
+            t.io.processOutput("\x1B[0 q");
+            try testing.expectEqual(default, t.io.terminal.modes.get(.cursor_blinking));
+        }
+    }
 }
 
 test "external: restore snapshot reports the state of the surface" {
