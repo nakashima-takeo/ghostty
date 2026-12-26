@@ -230,7 +230,7 @@ pub fn newConfig(
     context: NewSurfaceContext,
 ) Allocator.Error!Config {
     // Create a shallow clone
-    var copy = try config.shallowClone(app.alloc);
+    var copy = config.shallowClone(app.alloc);
 
     // Our allocator is our config's arena
     const alloc = copy._arena.?.allocator();

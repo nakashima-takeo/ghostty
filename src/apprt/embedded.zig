@@ -569,6 +569,10 @@ pub const Surface = struct {
         // Apply any environment variables that were requested.
         if (opts.env_var_count > 0) {
             const alloc = config.arenaAlloc();
+
+            // The map is still the one of the app, which must not end up
+            // with memory from our arena.
+            config.env = try config.env.clone(alloc);
             for (opts.env_vars.?[0..opts.env_var_count]) |env_var| {
                 const key = std.mem.sliceTo(env_var.key, 0);
                 const value = std.mem.sliceTo(env_var.value, 0);
@@ -593,7 +597,8 @@ pub const Surface = struct {
                 &buf.writer,
             );
 
-            config.input.list.clearRetainingCapacity();
+            // This must not change the list of the app either.
+            config.input = .{};
             try config.input.list.append(
                 alloc,
                 .{ .raw = try buf.toOwnedSliceSentinel(0) },
