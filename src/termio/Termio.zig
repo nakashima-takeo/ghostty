@@ -606,27 +606,35 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
 
     // The alternate screen loses what doesn't fit, so this can't go through
     // a size that is outdated or only a placeholder.
-    const size = switch (self.backend) {
+    const surface_size: ?renderer.Size = switch (self.backend) {
         .exec => self.size,
-        .external => |*external| external.size orelse size: {
-            var size = self.size;
-            size.padding = .{};
-            size.screen = .{
-                .width = decoded.terminal.?.cols * size.cell.width,
-                .height = decoded.terminal.?.rows * size.cell.height,
-            };
-            break :size size;
-        },
+        .external => |*external| external.size,
     };
-    const grid_size = size.grid();
-    try decoded.terminal.?.resize(self.alloc, .{
-        .cols = grid_size.columns,
-        .rows = grid_size.rows,
-        .cell_size_px = .{
-            .width = size.cell.width,
-            .height = size.cell.height,
-        },
-    });
+    const size: renderer.Size = if (surface_size) |v| size: {
+        const grid_size = v.grid();
+        try decoded.terminal.?.resize(self.alloc, .{
+            .cols = grid_size.columns,
+            .rows = grid_size.rows,
+            .cell_size_px = .{
+                .width = v.cell.width,
+                .height = v.cell.height,
+            },
+        });
+        break :size v;
+    } else size: {
+        // The terminal stays as it is, including its size in pixels, since
+        // our cells can still change. We only need a matching grid for a
+        // program that returns to the size of the surface.
+        const cell = self.size.cell;
+        break :size .{
+            .screen = .{
+                .width = decoded.terminal.?.cols * cell.width,
+                .height = decoded.terminal.?.rows * cell.height,
+            },
+            .cell = cell,
+            .padding = .{},
+        };
+    };
 
     // If the program is in the middle of synchronized output, we don't want
     // to wait for a timeout to show anything.
@@ -1367,6 +1375,8 @@ fn testSnapshot(
     const alloc = std.testing.allocator;
     var t: terminalpkg.Terminal = try .init(std.testing.io, alloc, opts);
     defer t.deinit(alloc);
+    t.width_px = @as(u32, t.cols) * 7;
+    t.height_px = @as(u32, t.rows) * 15;
     var stream = t.vtStream();
     defer stream.deinit();
     stream.nextSlice(output);
@@ -1446,6 +1456,8 @@ test "external: restore snapshot before the surface has a size" {
     const expected = "\n\n\n\n\n\n\n" ++ "                         right";
     try testing.expectEqual(30, t.io.terminal.cols);
     try testing.expectEqual(8, t.io.terminal.rows);
+    try testing.expectEqual(30 * 7, t.io.terminal.width_px);
+    try testing.expectEqual(8 * 15, t.io.terminal.height_px);
     try t.expectScreen(expected);
     try testing.expect(!t.io.terminal.modes.get(.synchronized_output));
 
