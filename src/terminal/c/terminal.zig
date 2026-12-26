@@ -1898,8 +1898,14 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
     // A reset always turns off synchronized output, ending its hold.
     const sync = t.modes.get(.synchronized_output);
     t.fullReset();
-    wrapper.stream.handler.resetMouseShape();
-    if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
+
+    // A program must not keep its access to the clipboard either.
+    const handler = &wrapper.stream.handler;
+    handler.resetMouseShape();
+    handler.kittyClipboardAbort();
+    handler.kitty_clipboard_grants.deinit(t.gpa());
+    handler.kitty_clipboard_grants = .{};
+    if (sync) Effects.renderHoldTrampoline(handler, false);
 }
 
 pub fn clear_screen(terminal_: Terminal) callconv(lib.calling_conv) void {
@@ -4582,6 +4588,37 @@ test "set clipboard external" {
     try testing.expect(t.?.stream.handler.kitty_clipboard_write != null);
     try testing.expectEqual(Result.success, set(t, .clipboard_external, &enabled));
     try testing.expect(t.?.stream.handler.kitty_clipboard_write == null);
+}
+
+test "reset ends access to the clipboard" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        20,
+        5,
+    ));
+    defer free(t);
+
+    const S = struct {
+        fn clipboardWrite(
+            _: Terminal,
+            _: ?*anyopaque,
+            _: *const ClipboardWrite,
+        ) callconv(lib.calling_conv) void {
+            unreachable;
+        }
+    };
+    try testing.expectEqual(Result.success, set(t, .clipboard_write, @ptrCast(&S.clipboardWrite)));
+    const begin = "\x1B]5522;type=write\x1B\\";
+    vt_write(t, begin, begin.len);
+    const handler = &t.?.stream.handler;
+    try testing.expect(handler.kitty_clipboard_write != null);
+    try handler.kitty_clipboard_grants.grant(t.?.terminal.gpa(), "pw", .read, false);
+
+    reset(t);
+    try testing.expect(handler.kitty_clipboard_write == null);
+    try testing.expectEqual(0, handler.kitty_clipboard_grants.entries.items.len);
 }
 
 test "drag and drop is not supported" {

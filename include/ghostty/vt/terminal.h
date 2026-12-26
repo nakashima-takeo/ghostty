@@ -3354,6 +3354,9 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
  * modes, scrollback, scrolling region, and screen contents. The terminal
  * dimensions are preserved.
  *
+ * Programs lose the permission to use the clipboard (OSC 5522) that they were
+ * granted for the session, and a clipboard write in progress is dropped.
+ *
  * If synchronized output was enabled, the GHOSTTY_TERMINAL_OPT_RENDER_HOLD
  * callback is invoked to report that the hold ended.
  *
