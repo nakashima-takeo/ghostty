@@ -406,88 +406,15 @@ pub const TerminalFormatter = struct {
             }
         }
 
-        // Emit terminal modes that differ from defaults. We probably have
-        // some modes we want to emit before and some after, but for now for
-        // simplicity we just emit them all before. If we make this more complex
-        // later we should add test cases for it.
+        // Emit terminal modes that differ from defaults before the screen
+        // contents, except for the ones that change how text is printed.
         if (self.opts.emit == .vt and self.extra.modes) {
-            inline for (@typeInfo(modespkg.Mode).@"enum".field_names, @typeInfo(modespkg.Mode).@"enum".field_values) |field, field_value| {
-                const mode: modespkg.Mode = @fromBackingInt(field_value);
-                const current = self.terminal.modes.get(mode);
-                const default_val = @field(self.terminal.modes.default, field);
-
-                if (current != default_val) try writeMode(writer, mode, current);
-            }
-
-            // Setting any of these switches to the alternate screen, and
-            // resetting any of them back to the primary screen, so they can
-            // be set while the primary screen is active. Prefer to reset 47
-            // because the others change more than the screen.
-            if (self.terminal.screens.active_key == .primary) {
-                try self.writeModeInEffect(
-                    writer,
-                    &.{
-                        .alt_screen_save_cursor_clear_enter,
-                        .alt_screen,
-                        .alt_screen_legacy,
-                    },
-                    null,
-                );
-
-                // Resetting 1049 also restored the cursor and with it the
-                // origin mode. The formatter emits the rest of it later.
-                if (self.terminal.modes.get(.origin) and
-                    self.terminal.modes.get(.alt_screen_legacy) and
-                    self.terminal.modes.get(.alt_screen))
-                {
-                    try writeMode(writer, .origin, true);
-                }
-            }
-
-            // Only one mouse event and format is in effect: the last one that
-            // was set, or none if a mode was reset after that.
-            try self.writeModeInEffect(
-                writer,
-                &.{
-                    .mouse_event_x10,
-                    .mouse_event_normal,
-                    .mouse_event_button,
-                    .mouse_event_any,
-                },
-                switch (self.terminal.flags.mouse_event) {
-                    .none => null,
-                    .x10 => .mouse_event_x10,
-                    .normal => .mouse_event_normal,
-                    .button => .mouse_event_button,
-                    .any => .mouse_event_any,
-                },
-            );
-            try self.writeModeInEffect(
-                writer,
-                &.{
-                    .mouse_format_utf8,
-                    .mouse_format_sgr,
-                    .mouse_format_urxvt,
-                    .mouse_format_sgr_pixels,
-                },
-                switch (self.terminal.flags.mouse_format) {
-                    .x10 => null,
-                    .utf8 => .mouse_format_utf8,
-                    .sgr => .mouse_format_sgr,
-                    .urxvt => .mouse_format_urxvt,
-                    .sgr_pixels => .mouse_format_sgr_pixels,
-                },
-            );
+            try self.writeModes(writer);
 
             // If we have a pin_map, add the bytes we wrote to map.
             if (self.pin_map) |*m| {
                 var discarding: std.Io.Writer.Discarding = .init(&.{});
-                var extra_formatter: TerminalFormatter = self;
-                extra_formatter.content = .none;
-                extra_formatter.pin_map = null;
-                extra_formatter.extra = .none;
-                extra_formatter.extra.modes = true;
-                try extra_formatter.format(&discarding.writer);
+                try self.writeModes(&discarding.writer);
 
                 // Map all those bytes to the same pin. Use the top left to ensure
                 // the node pointer is always properly initialized.
@@ -648,6 +575,124 @@ pub const TerminalFormatter = struct {
         // as scrolling regions can move the cursor, so we have to set
         // cursor last.
         try screen_formatter.format(writer);
+
+        // Emit the modes that change how text is printed after everything
+        // that is printed, which includes the cell of a pending wrap.
+        if (self.opts.emit == .vt and self.extra.modes) {
+            try self.writePrintModes(writer);
+
+            // If we have a pin_map, add the bytes we wrote to map.
+            if (self.pin_map) |*m| {
+                var discarding: std.Io.Writer.Discarding = .init(&.{});
+                try self.writePrintModes(&discarding.writer);
+
+                m.map.append(
+                    m.alloc,
+                    m.map.getLastOrNull() orelse
+                        self.terminal.screens.active.pages.getTopLeft(.screen),
+                    std.math.cast(usize, discarding.count) orelse return error.WriteFailed,
+                ) catch return error.WriteFailed;
+            }
+        }
+    }
+
+    /// Write the modes that differ from their defaults, except for the ones
+    /// that change how text is printed.
+    fn writeModes(
+        self: TerminalFormatter,
+        writer: *std.Io.Writer,
+    ) std.Io.Writer.Error!void {
+        inline for (@typeInfo(modespkg.Mode).@"enum".field_names, @typeInfo(modespkg.Mode).@"enum".field_values) |field, field_value| {
+            const mode: modespkg.Mode = @fromBackingInt(field_value);
+            const current = self.terminal.modes.get(mode);
+            const default_val = @field(self.terminal.modes.default, field);
+
+            if (current != default_val and !isPrintMode(mode)) {
+                try writeMode(writer, mode, current);
+            }
+        }
+
+        // Setting any of these switches to the alternate screen, and
+        // resetting any of them back to the primary screen, so they can
+        // be set while the primary screen is active. Prefer to reset 47
+        // because the others change more than the screen.
+        if (self.terminal.screens.active_key == .primary) {
+            try self.writeModeInEffect(
+                writer,
+                &.{
+                    .alt_screen_save_cursor_clear_enter,
+                    .alt_screen,
+                    .alt_screen_legacy,
+                },
+                null,
+            );
+
+            // Resetting 1049 also restored the cursor and with it the
+            // origin mode. The formatter emits the rest of it later.
+            if (self.terminal.modes.get(.origin) and
+                self.terminal.modes.get(.alt_screen_legacy) and
+                self.terminal.modes.get(.alt_screen))
+            {
+                try writeMode(writer, .origin, true);
+            }
+        }
+
+        // Only one mouse event and format is in effect: the last one that
+        // was set, or none if a mode was reset after that.
+        try self.writeModeInEffect(
+            writer,
+            &.{
+                .mouse_event_x10,
+                .mouse_event_normal,
+                .mouse_event_button,
+                .mouse_event_any,
+            },
+            switch (self.terminal.flags.mouse_event) {
+                .none => null,
+                .x10 => .mouse_event_x10,
+                .normal => .mouse_event_normal,
+                .button => .mouse_event_button,
+                .any => .mouse_event_any,
+            },
+        );
+        try self.writeModeInEffect(
+            writer,
+            &.{
+                .mouse_format_utf8,
+                .mouse_format_sgr,
+                .mouse_format_urxvt,
+                .mouse_format_sgr_pixels,
+            },
+            switch (self.terminal.flags.mouse_format) {
+                .x10 => null,
+                .utf8 => .mouse_format_utf8,
+                .sgr => .mouse_format_sgr,
+                .urxvt => .mouse_format_urxvt,
+                .sgr_pixels => .mouse_format_sgr_pixels,
+            },
+        );
+    }
+
+    /// Write the modes left out by `writeModes`.
+    fn writePrintModes(
+        self: TerminalFormatter,
+        writer: *std.Io.Writer,
+    ) std.Io.Writer.Error!void {
+        for ([_]modespkg.Mode{ .insert, .wraparound }) |mode| {
+            const current = self.terminal.modes.get(mode);
+            const default = self.terminal.modes.getDefault(mode);
+            if (current != default) try writeMode(writer, mode, current);
+        }
+    }
+
+    /// Whether the mode changes how text is printed. The grapheme cluster
+    /// mode does too, but the contents need it: it decides which codepoints
+    /// share a cell and how wide the cell is.
+    fn isPrintMode(mode: modespkg.Mode) bool {
+        return switch (mode) {
+            .insert, .wraparound => true,
+            else => false,
+        };
     }
 
     /// Of the given modes, only one is in effect even if more are set. All
@@ -1201,8 +1246,40 @@ pub const PageFormatter = struct {
     pub const TrailingState = struct {
         rows: usize = 0,
         cells: usize = 0,
+        wrap: Wrap = .none,
 
         pub const empty: TrailingState = .{ .rows = 0, .cells = 0 };
+    };
+
+    /// How a soft-wrapped row that VT output unwraps wraps again when its
+    /// cells are printed.
+    const Wrap = enum {
+        /// It doesn't.
+        none,
+
+        /// Its last cell is printed, so the next character wraps.
+        character,
+
+        /// Its last cell is a spacer head, so only a wide character wraps.
+        wide_character,
+
+        fn init(cells: []const Cell) Wrap {
+            const last = &cells[cells.len - 1];
+            return switch (last.wide) {
+                .spacer_head => .wide_character,
+                .spacer_tail => .character,
+                .narrow, .wide => if (isPrinted(last)) .character else .none,
+            };
+        }
+
+        /// Whether printing the first cell of the next row wraps.
+        fn wraps(self: Wrap, first: *const Cell) bool {
+            return switch (self) {
+                .none => false,
+                .character => isPrinted(first),
+                .wide_character => first.wide == .wide,
+            };
+        }
     };
 
     /// Initializes a page formatter. Other options can be set directly on the
@@ -1246,6 +1323,7 @@ pub const PageFormatter = struct {
     ) std.Io.Writer.Error!TrailingState {
         var blank_rows: usize = 0;
         var blank_cells: usize = 0;
+        var wrap: Wrap = .none;
 
         // Continue our prior trailing state if we have it, but only if we're
         // starting from the beginning (start_y and start_x are both 0).
@@ -1254,26 +1332,27 @@ pub const PageFormatter = struct {
             if (self.start_y == 0 and self.start_x == 0) {
                 blank_rows = state.rows;
                 blank_cells = state.cells;
+                wrap = state.wrap;
             }
         }
 
         // Setup our starting column and perform some validation for overflows.
         // Note: start_x only applies to the first row, end_x only applies to the last row.
         const start_x: size.CellCountInt = self.start_x;
-        if (start_x >= self.page.size.cols) return .{ .rows = blank_rows, .cells = blank_cells };
+        if (start_x >= self.page.size.cols) return .{ .rows = blank_rows, .cells = blank_cells, .wrap = wrap };
         const end_x_unclamped: size.CellCountInt = self.end_x orelse self.page.size.cols - 1;
         const end_x = @min(end_x_unclamped, self.page.size.cols - 1);
 
         // Setup our starting row and perform some validation for overflows.
         const start_y: size.CellCountInt = self.start_y;
-        if (start_y >= self.page.size.rows) return .{ .rows = blank_rows, .cells = blank_cells };
+        if (start_y >= self.page.size.rows) return .{ .rows = blank_rows, .cells = blank_cells, .wrap = wrap };
         const end_y_unclamped: size.CellCountInt = self.end_y orelse self.page.size.rows - 1;
-        if (start_y > end_y_unclamped) return .{ .rows = blank_rows, .cells = blank_cells };
+        if (start_y > end_y_unclamped) return .{ .rows = blank_rows, .cells = blank_cells, .wrap = wrap };
         const end_y = @min(end_y_unclamped, self.page.size.rows - 1);
 
         // If we only have a single row, validate that start_x <= end_x
         if (start_y == end_y and start_x > end_x) {
-            return .{ .rows = blank_rows, .cells = blank_cells };
+            return .{ .rows = blank_rows, .cells = blank_cells, .wrap = wrap };
         }
 
         // Wrap HTML output in monospace font styling
@@ -1404,9 +1483,18 @@ pub const PageFormatter = struct {
             // blanks. In VT a row of cells that only carry a background
             // (erased while a background color was set) isn't blank,
             // since dropping it would lose the color.
-            if (!Cell.hasTextAny(cells_subset) and
-                !(emit == .vt and hasBackgroundAny(cells_subset)))
-            {
+            const blank_row = !Cell.hasTextAny(cells_subset) and
+                !(emit == .vt and hasBackgroundAny(cells_subset));
+
+            // The cells of a wrapped row and of the row after it can be
+            // erased or moved without resetting the wrap. In VT output the
+            // rows then don't wrap when they are printed, so they need the
+            // newline that the wrap left out.
+            const wrapped = !blank_row and wrap.wraps(&cells_subset[0]);
+            if (wrap != .none and !wrapped) blank_rows += 1;
+            wrap = .none;
+
+            if (blank_row) {
                 blank_rows += 1;
                 continue;
             }
@@ -1472,11 +1560,26 @@ pub const PageFormatter = struct {
 
             // If we're not wrapped, we always add a newline so after
             // the row is printed we can add a newline.
-            if (!row.wrap or !self.opts.unwrap) blank_rows += 1;
+            if (!row.wrap or !self.opts.unwrap) {
+                blank_rows += 1;
+            } else if (comptime emit == .vt) {
+                wrap = .init(cells_subset);
+                if (wrap == .none) blank_rows += 1;
+            }
 
             // If the row doesn't continue a wrap then we need to reset
-            // our blank cell count.
-            if (!row.wrap_continuation or !self.opts.unwrap) blank_cells = 0;
+            // our blank cell count. VT steps over blank cells, which it
+            // can only do on their own row.
+            if (emit == .vt or
+                !row.wrap_continuation or
+                !self.opts.unwrap) blank_cells = 0;
+
+            // At the bottom of the screen, wrapping fills the new row with
+            // the background of the character that wraps, which would show
+            // in the blank cells of the row.
+            var erase_background = wrapped and
+                self.cellStyle(&cells_subset[0]).bg_color != .none and
+                hasBlankAny(cells_subset);
 
             // Go through each cell and print it
             var cell_i: usize = 0;
@@ -1494,12 +1597,8 @@ pub const PageFormatter = struct {
                         if (style_id == invalid_style_id) break :fast;
                     }
 
-                    // VT blanks carried over from a wrapped row (when
-                    // unwrapping) can't be stepped over, so the run only
-                    // starts with blanks on this row.
-                    if (comptime emit == .vt) {
-                        if (blank_cells > cell_i) break :fast;
-                    }
+                    // The background is erased after the first cell.
+                    if (erase_background) break :fast;
 
                     // Pages without hyperlinks take a copy of the run
                     // loop that never checks for them.
@@ -1574,43 +1673,21 @@ pub const PageFormatter = struct {
 
                 // This cell is not blank. If we have accumulated blank cells
                 // then we want to emit them now.
-                if (comptime emit == .vt) if (blank_cells > 0) {
-                    if (blank_cells <= cell_i) {
-                        // Blanks on this row are stepped over (CUF).
-                        // Spaces would turn them into text, in the pen
-                        // of the text before them.
-                        try self.writeBlankStep(writer, blank_cells, x, y);
-                        blank_cells = 0;
-                    } else if (!style.default()) {
-                        // Blanks carried over from a wrapped row can't
-                        // be: CUF stops at the end of the row. They are
-                        // written as spaces, without the pen of the text
-                        // before them.
-                        try self.formatStyleClose(emit, writer);
-                        style = .{};
-                        style_id = 0;
-                    }
-                };
-
                 if (blank_cells > 0) {
-                    // Blank cells have no hyperlink. In VT output an open
-                    // hyperlink would apply to the spaces written for them,
-                    // so close it first.
                     if (comptime emit == .vt) {
-                        if (current_hyperlink_id != null) {
-                            try self.formatHyperlinkClose(emit, writer);
-                            current_hyperlink_id = null;
-                        }
+                        // Blanks are stepped over (CUF). Spaces would turn
+                        // them into text, in the pen of the text before them.
+                        try self.writeBlankStep(writer, blank_cells, x, y);
+                    } else {
+                        try writer.splatByteAll(' ', blank_cells);
+
+                        if (self.point_map) |*map| try self.appendBlankPoints(
+                            map,
+                            blank_cells,
+                            x,
+                            y,
+                        );
                     }
-
-                    try writer.splatByteAll(' ', blank_cells);
-
-                    if (self.point_map) |*map| try self.appendBlankPoints(
-                        map,
-                        blank_cells,
-                        x,
-                        y,
-                    );
 
                     blank_cells = 0;
                 }
@@ -1768,6 +1845,22 @@ pub const PageFormatter = struct {
                                 ) orelse return error.WriteFailed,
                             ) catch return error.WriteFailed;
                         }
+
+                        if (erase_background) {
+                            erase_background = false;
+                            try self.formatStyleClose(emit, writer);
+                            style = .{};
+                            style_id = 0;
+
+                            // Erase to the end of the row (EL).
+                            const seq = "\x1b[K";
+                            try writer.writeAll(seq);
+                            if (self.point_map) |*map| map.map.appendNTimes(
+                                map.alloc,
+                                .{ .x = x, .y = y },
+                                seq.len,
+                            ) catch return error.WriteFailed;
+                        }
                     },
 
                     // Cells with only background color (no text).
@@ -1810,6 +1903,17 @@ pub const PageFormatter = struct {
                     },
                 }
             }
+
+            // A wide character only wraps from the last column.
+            if (wrap == .wide_character and blank_cells > 0) {
+                try self.writeBlankStep(
+                    writer,
+                    blank_cells,
+                    @intCast(row_start_x + cells_subset.len - 1),
+                    y,
+                );
+                blank_cells = 0;
+            }
         }
 
         // If the style is non-default, we need to close our style tag.
@@ -1837,7 +1941,7 @@ pub const PageFormatter = struct {
             if (blank_rows >= 1) blank_rows -= 1;
         }
 
-        return .{ .rows = blank_rows, .cells = blank_cells };
+        return .{ .rows = blank_rows, .cells = blank_cells, .wrap = wrap };
     }
 
     /// Fast path for writing runs of simple cells: single-codepoint cells
@@ -2132,6 +2236,23 @@ pub const PageFormatter = struct {
             .{ .x = x - @as(size.CellCountInt, @intCast(count)), .y = y },
             seq.len,
         ) catch return error.WriteFailed;
+    }
+
+    /// Whether VT output prints the cell. Other cells are stepped over or
+    /// erased.
+    fn isPrinted(cell: *const Cell) bool {
+        return switch (cell.content_tag) {
+            .codepoint, .codepoint_grapheme => cell.hasText() or cell.hasStyling(),
+            .bg_color_palette, .bg_color_rgb => false,
+        };
+    }
+
+    /// Whether VT output steps over any of the cells.
+    fn hasBlankAny(cells: []const Cell) bool {
+        for (cells) |*cell| {
+            if (cell.isEmpty() and !cell.hasStyling()) return true;
+        }
+        return false;
     }
 
     /// Whether any of the cells only carries a background color.
@@ -6270,7 +6391,7 @@ test "Page VT steps over blank cells in a hyperlink" {
     );
 }
 
-test "Page VT unwrap closes a hyperlink before blank cells" {
+test "Page VT unwrap steps over blank cells in a hyperlink" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -6287,9 +6408,9 @@ test "Page VT unwrap closes a hyperlink before blank cells" {
     var s = t.vtStream();
     defer s.deinit();
 
-    // The blanks before the wrapped wide character carry over to the
-    // next row, so they are written as spaces, which must not have the
-    // hyperlink.
+    // The blank cells before the wrapped wide character have no
+    // hyperlink. Stepping over them doesn't write them, so the
+    // hyperlink stays open.
     s.nextSlice("\x1b]8;;https://example.com\x1b\\abc\x1b[10G中\x1b]8;;\x1b\\");
 
     const pages = &t.screens.active.pages;
@@ -6299,9 +6420,7 @@ test "Page VT unwrap closes a hyperlink before blank cells" {
 
     try formatter.format(&builder.writer);
     try testing.expectEqualStrings(
-        "\x1b]8;;https://example.com\x1b\\abc\x1b]8;;\x1b\\" ++
-            "      " ++
-            "\x1b]8;;https://example.com\x1b\\中\x1b]8;;\x1b\\",
+        "\x1b]8;;https://example.com\x1b\\abc\x1b[6C中\x1b]8;;\x1b\\",
         builder.writer.buffered(),
     );
 }
@@ -8296,7 +8415,7 @@ test "Page VT keeps rows that only have a background" {
     );
 }
 
-test "Page VT unwrap writes blanks before a wrapped wide character" {
+test "Page VT unwrap steps over blanks before a wrapped wide character" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -8313,8 +8432,7 @@ test "Page VT unwrap writes blanks before a wrapped wide character" {
     var s = t.vtStream();
     defer s.deinit();
 
-    // The wide character doesn't fit in the last column, so it wraps,
-    // and the blanks before it carry over to the next row.
+    // The wide character doesn't fit in the last column, so it wraps.
     s.nextSlice("\x1b[41mabc\x1b[0m\x1b[10G中");
 
     const pages = &t.screens.active.pages;
@@ -8322,13 +8440,135 @@ test "Page VT unwrap writes blanks before a wrapped wide character" {
     var formatter: PageFormatter = .init(page, .vt);
     formatter.opts.unwrap = true;
 
-    // CUF can't cross the row, so the blanks are spaces, written
-    // without the pen of the text before them.
+    // CUF moves to the last column, where the wide character wraps again.
     try formatter.format(&builder.writer);
     try testing.expectEqualStrings(
-        "\x1b[0m\x1b[48;5;1mabc\x1b[0m      中",
+        "\x1b[0m\x1b[48;5;1mabc\x1b[6C\x1b[0m中",
         builder.writer.buffered(),
     );
+}
+
+test "Page VT unwrap only joins rows that wrap when they are printed" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    for ([_][2][]const u8{
+        .{ "abcdefg", "abcdefg" },
+        .{ "abcd中", "abcd中" },
+        // The next row is blank.
+        .{ "abcdefg\r\x1b[K\nh", "abcde\r\n\r\nh" },
+        // The next row starts with a blank cell.
+        .{ "abcdefg\r\x1b[X", "abcde\r\n\x1b[1Cg" },
+        // The next row starts with a cell that only has a background.
+        .{ "abcdefg\r\x1b[41m\x1b[X", "abcde\r\n\x1b[0m\x1b[48;5;1m\x1b[1X\x1b[1C\x1b[0mg" },
+        // The next row starts with a narrow character after a spacer head.
+        .{ "abcd中\rf\x1b[K", "abcd\r\nf" },
+        // The background fills the next row if wrapping scrolls.
+        .{ "abcde\x1b[41mfg", "abcde\x1b[0m\x1b[48;5;1mf\x1b[0m\x1b[K\x1b[0m\x1b[48;5;1mg\x1b[0m" },
+        .{ "abcde\x1b[41mfghij", "abcde\x1b[0m\x1b[48;5;1mfghij\x1b[0m" },
+    }) |case| {
+        const input, const expected = case;
+        var t = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 4 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(input);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var point_map: std.ArrayList(Coordinate) = .empty;
+        defer point_map.deinit(alloc);
+        var formatter: PageFormatter = .init(t.screens.active.pages.pages.last.?.page(), .vt);
+        formatter.opts.unwrap = true;
+        formatter.point_map = .{ .alloc = alloc, .map = &point_map };
+        try formatter.format(&builder.writer);
+        try testing.expectEqualStrings(expected, builder.writer.buffered());
+        try testing.expectEqual(expected.len, point_map.items.len);
+    }
+}
+
+test "Terminal vt unwrap restores wrapped rows" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const rows = "0123456789abcdefghijABCDEFGHIJ";
+    for ([_][]const u8{
+        // Modes that change how text is printed, with rows in the history
+        // and with a pending wrap.
+        rows ++ rows ++ "xyz\x1b[?7l",
+        rows ++ rows ++ "xyz\x1b[4h",
+        rows ++ rows ++ "\x1b[?7l",
+        rows ++ rows ++ "\x1b[4h",
+        "\x1b[1;9H\u{3042}\x1b[?7l",
+        "\x1b[1;9H\u{3042}\x1b[4h",
+        // The rows after a wrapped row were erased or moved.
+        rows ++ rows ++ "xyz\x1b[2J",
+        rows ++ "xyz\x1b[2;1H\x1b[2L",
+        rows ++ "xyz\x1b[2;1H\x1b[M",
+        rows ++ "xyz\x1b[2;1H\x1b[3X",
+        rows ++ "xyz\x1b[2;1H\x1b[42m\x1b[3X",
+        rows ++ "xyz\x1b[3;1H\x1b[K",
+        rows ++ rows ++ "xyz\x1b[42m\x1b[2J",
+        // The left margin leaves blank cells after wrapping.
+        "\x1b[?69h\x1b[3;10s" ++ rows,
+        // The rows in the region were scrolled, the one above wasn't.
+        "\x1b[2;4r\x1b[2;1H" ++ rows ++ rows ++ "\x1b[r\x1b[Hab\x1b[K",
+        // A wide character that didn't fit.
+        "ab\x1b[10G\u{3042}",
+        // A background after wrapping in the middle of the screen, which
+        // is written at the bottom because of the history.
+        "\n\n\n\n\n\n\n\n\x1b[1;1H" ++ rows[0..10] ++ "\x1b[42mab",
+        "\n\n\n\n\n\n\n\n\x1b[1;1H" ++ rows[0..10] ++ "\x1b[42m\u{3042}\x1b[41mb\x1b[0m c",
+    }) |input| for ([_]bool{ true, false }) |content| {
+        var t = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(input);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var pin_map: PinMap.Map = .empty;
+        defer pin_map.deinit(alloc);
+        var formatter: TerminalFormatter = .init(&t, .{
+            .emit = .vt,
+            .unwrap = true,
+            .trim = false,
+        });
+        if (!content) formatter.content = .none;
+        formatter.extra = .all;
+        formatter.pin_map = .{ .alloc = alloc, .map = &pin_map };
+        try formatter.format(&builder.writer);
+        try testing.expectEqual(builder.writer.buffered().len, pin_map.count());
+
+        var t2 = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+        defer t2.deinit(alloc);
+        var s2 = t2.vtStream();
+        defer s2.deinit();
+        s2.nextSlice(builder.writer.buffered());
+
+        const cursor = &t.screens.active.cursor;
+        const cursor2 = &t2.screens.active.cursor;
+        try testing.expectEqual(t.modes.values, t2.modes.values);
+        try testing.expectEqual(cursor.x, cursor2.x);
+        try testing.expectEqual(cursor.y, cursor2.y);
+        try testing.expectEqual(cursor.pending_wrap, cursor2.pending_wrap);
+        if (!content) continue;
+
+        var expected: std.Io.Writer.Allocating = .init(alloc);
+        defer expected.deinit();
+        formatter = .init(&t, .{ .emit = .vt, .trim = false });
+        formatter.extra = .none;
+        try formatter.format(&expected.writer);
+        var actual: std.Io.Writer.Allocating = .init(alloc);
+        defer actual.deinit();
+        formatter = .init(&t2, .{ .emit = .vt, .trim = false });
+        formatter.extra = .none;
+        try formatter.format(&actual.writer);
+        try testing.expectEqualStrings(expected.writer.buffered(), actual.writer.buffered());
+    };
 }
 
 test "Terminal vt restores gaps and cells that only have a background" {
