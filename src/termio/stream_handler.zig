@@ -345,6 +345,7 @@ pub const StreamHandler = struct {
             .report_pwd => try self.reportPwd(value.url),
             .show_desktop_notification => try self.showDesktopNotification(value.title, value.body),
             .progress_report => self.progressReport(value),
+            .program_status => self.programStatus(value),
             .start_hyperlink => try self.startHyperlink(value.uri, value.id),
             .clipboard_contents => try self.clipboardContents(value.kind, value.data),
             .semantic_prompt => try self.semanticPrompt(value),
@@ -385,7 +386,6 @@ pub const StreamHandler = struct {
             .title_pop,
             .kitty_dnd,
             .osc_unknown,
-            .program_status,
             => {},
         }
     }
@@ -940,8 +940,9 @@ pub const StreamHandler = struct {
         // Reset resets our palette so we report it for mode 2031.
         self.messageWriter(.{ .color_scheme_report = .{ .force = false } });
 
-        // Clear the progress bar
+        // Clear the progress bar and program status records
         self.progressReport(.{ .state = .remove });
+        self.programStatusReport(.{ .state = .clear });
     }
 
     /// Record a Kitty clipboard protocol session grant so future
@@ -1946,6 +1947,33 @@ pub const StreamHandler = struct {
     /// Display a GUI progress report.
     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
         self.surfaceMessageWriter(.{ .progress_report = report });
+    }
+
+    fn programStatus(self: *StreamHandler, cmd: terminal.osc.Command.ProgramStatus) void {
+        switch (cmd) {
+            .report => |report| self.programStatusReport(report),
+            .query => |terminator| switch (terminator) {
+                inline else => |t| self.messageWriter(.{
+                    .write_stable = "\x1b]7501;" ++
+                        terminal.osc.program_status.query_reply ++
+                        comptime t.string(),
+                }),
+            },
+        }
+    }
+
+    fn programStatusReport(
+        self: *StreamHandler,
+        report: terminal.osc.Command.ProgramStatus.Report,
+    ) void {
+        const data = apprt.surface.Message.WriteReq.init(self.alloc, report.data) catch |err| {
+            log.warn("error notifying surface of program status err={}", .{err});
+            return;
+        };
+        self.surfaceMessageWriter(.{ .program_status = .{
+            .state = report.state,
+            .data = data,
+        } });
     }
 };
 

@@ -1186,6 +1186,11 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             };
         },
 
+        .program_status => |v| {
+            defer v.data.deinit();
+            try self.programStatus(.{ .state = v.state, .data = v.data.slice() });
+        },
+
         .selection_scroll_tick => |active| {
             self.selection_scroll_active = active;
             try self.selectionScrollTick();
@@ -1451,6 +1456,44 @@ fn childExitedAbnormally(
 
     // Hide the cursor
     t.modes.set(.cursor_visible, false);
+}
+
+/// Called when a program reported what it is doing (OSC 7501).
+fn programStatus(
+    self: *Surface,
+    report: terminal.osc.Command.ProgramStatus.Report,
+) !void {
+    const ProgramStatus = apprt.action.ProgramStatus;
+    const limits = terminal.osc.program_status;
+
+    // Every string fits, with its sentinel.
+    var buf: [
+        limits.max_id_bytes +
+            limits.max_app_bytes +
+            limits.max_msg_bytes + 3
+    ]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const alloc = fba.allocator();
+
+    var msg_buf: [limits.max_msg_bytes]u8 = undefined;
+    var msg: std.Io.Writer = .fixed(&msg_buf);
+    try report.writeText(.msg, &msg);
+
+    _ = try self.rt_app.performAction(
+        .{ .surface = self },
+        .program_status,
+        .{ .report = &.{
+            .state = switch (report.state) {
+                inline else => |v| @field(ProgramStatus.State, @tagName(v)),
+            },
+            .kind = if (report.readOption(.kind)) |kind| switch (kind) {
+                inline else => |v| @field(ProgramStatus.Kind, @tagName(v)),
+            } else .none,
+            .id = if (report.readOption(.id)) |v| try alloc.dupeSentinel(u8, v, 0) else null,
+            .app = if (report.readOption(.app)) |v| try alloc.dupeSentinel(u8, v, 0) else null,
+            .message = if (msg.end > 0) try alloc.dupeSentinel(u8, msg.buffered(), 0) else null,
+        } },
+    );
 }
 
 /// Called when the terminal detects there is a password input prompt.

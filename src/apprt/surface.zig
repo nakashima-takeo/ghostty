@@ -140,6 +140,14 @@ pub const Message = union(enum) {
     /// Report the progress of an action using a GUI element
     progress_report: terminal.osc.Command.ProgressReport,
 
+    /// A program reported what it is doing (OSC 7501).
+    program_status: struct {
+        state: terminal.osc.Command.ProgramStatus.State,
+
+        /// `terminal.osc.Command.ProgramStatus.Report.data`
+        data: WriteReq,
+    },
+
     /// A command has started in the shell, start a timer.
     start_command,
 

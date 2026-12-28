@@ -364,6 +364,11 @@ pub const Action = union(Key) {
     /// split or the window is fullscreen.
     resize_window: ResizeWindow,
 
+    /// A program reported what it is doing (OSC 7501). Every report is
+    /// passed on as it arrives. Keeping a record per id is up to the apprt.
+    /// A full reset of the terminal is reported as `clear` without an id.
+    program_status: ProgramStatus,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -436,6 +441,7 @@ pub const Action = union(Key) {
         copy_title_to_clipboard,
         move_tab_to_new_window,
         resize_window,
+        program_status,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -1023,6 +1029,57 @@ pub const CommandFinished = struct {
             .exit_code = self.exit_code orelse -1,
             .duration = self.duration.duration,
         };
+    }
+};
+
+/// The value is a pointer because the report doesn't fit in the C union.
+pub const ProgramStatus = struct {
+    report: *const Report,
+
+    /// See terminal.osc.Command.ProgramStatus.State.
+    ///
+    /// Sync with: ghostty_action_program_status_state_e
+    pub const State = enum(c_int) {
+        idle,
+        working,
+        done,
+        blocked,
+        @"error",
+        clear,
+
+        test "ghostty.h ProgramStatus.State" {
+            try lib.checkGhosttyHEnum(State, "GHOSTTY_ACTION_PROGRAM_STATUS_STATE_");
+        }
+    };
+
+    /// See terminal.osc.Command.ProgramStatus.Kind.
+    ///
+    /// Sync with: ghostty_action_program_status_kind_e
+    pub const Kind = enum(c_int) {
+        /// The state isn't blocked, or the program didn't say what it needs.
+        none,
+        permission,
+        question,
+        auth,
+
+        test "ghostty.h ProgramStatus.Kind" {
+            try lib.checkGhosttyHEnum(Kind, "GHOSTTY_ACTION_PROGRAM_STATUS_KIND_");
+        }
+    };
+
+    /// Sync with: ghostty_action_program_status_s
+    pub const Report = extern struct {
+        state: State,
+        kind: Kind,
+        id: ?[*:0]const u8,
+        app: ?[*:0]const u8,
+        message: ?[*:0]const u8,
+    };
+
+    pub const C = *const Report;
+
+    pub fn cval(self: ProgramStatus) C {
+        return self.report;
     }
 };
 

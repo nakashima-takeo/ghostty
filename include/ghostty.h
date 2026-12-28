@@ -922,6 +922,42 @@ typedef struct {
   uint64_t duration;
 } ghostty_action_command_finished_s;
 
+// apprt.action.ProgramStatus.State
+typedef enum {
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_IDLE,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_WORKING,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_DONE,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_BLOCKED,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_ERROR,
+  // Remove the record with the id and every record beneath it. Without an id,
+  // remove every record.
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_CLEAR,
+} ghostty_action_program_status_state_e;
+
+// apprt.action.ProgramStatus.Kind
+typedef enum {
+  // The state isn't blocked, or the program didn't say what it needs.
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_NONE,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_PERMISSION,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_QUESTION,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_AUTH,
+} ghostty_action_program_status_kind_e;
+
+// apprt.action.ProgramStatus.Report
+//
+// A program status report (OSC 7501). The report and its strings are only
+// valid during the action. A string the program didn't send is NULL.
+typedef struct {
+  ghostty_action_program_status_state_e state;
+  ghostty_action_program_status_kind_e kind;
+  // The record this report is about. NULL is the program itself.
+  const char* id;
+  // A stable name for the program, such as "cargo" or "claude-code".
+  const char* app;
+  // One line of text for people. UTF-8 without control characters.
+  const char* message;
+} ghostty_action_program_status_s;
+
 // apprt.action.StartSearch.C
 typedef struct {
   const char* needle;
@@ -1016,6 +1052,7 @@ typedef enum {
   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
+  GHOSTTY_ACTION_PROGRAM_STATUS,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1060,6 +1097,7 @@ typedef union {
   ghostty_action_search_selected_s search_selected;
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
+  const ghostty_action_program_status_s* program_status;
 } ghostty_action_u;
 
 typedef struct {
