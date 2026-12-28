@@ -100,6 +100,17 @@ pub const Message = union(enum) {
     /// Write where the data is allocated and must be freed.
     write_alloc: WriteReq.Alloc,
 
+    /// Call back after the writes that were queued before this. This is only
+    /// for the external backend, where a write is done once it was handled.
+    flush: Flush,
+
+    /// The payload of the flush message. The callback is called on the IO
+    /// thread, like the ones of the external backend.
+    pub const Flush = struct {
+        callback: *const fn (userdata: ?*anyopaque) callconv(.c) void,
+        userdata: ?*anyopaque,
+    };
+
     /// The payload of the kitty_clipboard_grant_* messages. The
     /// password is allocated and must be freed.
     pub const KittyClipboardGrant = struct {

@@ -365,6 +365,7 @@ fn drainMailbox(
                     self.flags.linefeed_mode,
                 );
             },
+            .flush => |v| v.callback(v.userdata),
         }
     }
 

@@ -1161,6 +1161,12 @@ const TestExternal = struct {
         self.resets += 1;
     }
 
+    /// Mark where the writes were flushed.
+    fn flush(ud: ?*anyopaque) callconv(.c) void {
+        const self: *TestExternal = @ptrCast(@alignCast(ud.?));
+        self.written.appendSlice(testing.allocator, "<flush>") catch @panic("OOM");
+    }
+
     /// Handle the messages that can write to the pty as the IO thread does
     /// and expect them to write exactly the given bytes.
     fn expectWritten(self: *TestExternal, expected: []const u8) !void {
@@ -1175,6 +1181,7 @@ const TestExternal = struct {
                 .write_small => |v| try self.io.queueWrite(td, v.data[0..v.len], false),
                 .write_stable => |v| try self.io.queueWrite(td, v, false),
                 .write_alloc => |v| try self.io.queueWrite(td, v.data, false),
+                .flush => |v| v.callback(v.userdata),
                 else => {},
             }
         }
@@ -1399,6 +1406,29 @@ test "external: reset doesn't wait for the app" {
     _ = t.io.reset();
     try std.testing.expectEqual(.text, t.io.terminal.mouse_shape);
     try std.testing.expectEqual(.text, t.surfaceMessage().?.set_mouse_shape);
+}
+
+test "external: flush comes after the writes before it" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    const long: []const u8 = "a write that is too long to be stored in the message itself";
+    t.io.queueMessage(.{ .write_stable = "a" }, .unlocked);
+    t.io.queueMessage(try .writeReq(std.testing.allocator, long), .unlocked);
+    t.io.queueMessage(.{ .flush = .{ .callback = TestExternal.flush, .userdata = t } }, .unlocked);
+    t.io.queueMessage(.{ .write_stable = "b" }, .unlocked);
+    try t.expectWritten("a" ++ long ++ "<flush>" ++ "b");
+    try t.expectWritten("");
+}
+
+test "external: flush after the command exited" {
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    try std.testing.expect(t.io.backend.external.processExit(&.{}, true));
+    t.io.queueMessage(.{ .write_stable = "a" }, .unlocked);
+    t.io.queueMessage(.{ .flush = .{ .callback = TestExternal.flush, .userdata = t } }, .unlocked);
+    try t.expectWritten("<flush>");
 }
 
 test "external: configured input is not sent" {

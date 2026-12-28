@@ -2272,6 +2272,24 @@ pub const CAPI = struct {
         } }, .{ .forever = {} });
     }
 
+    /// Call back once the write callback of a surface with an external pty
+    /// got all the input that the surface received before this.
+    export fn ghostty_surface_flush_input(
+        surface: *Surface,
+        callback: *const fn (userdata: ?*anyopaque) callconv(.c) void,
+        userdata: ?*anyopaque,
+    ) void {
+        const core_surface = &surface.core_surface;
+        switch (core_surface.io.backend) {
+            .external => {},
+            .exec => {
+                log.warn("ignoring flush for a surface that has its own command", .{});
+                return;
+            },
+        }
+        core_surface.flushInput(.{ .callback = callback, .userdata = userdata });
+    }
+
     /// Send raw text to the terminal. This is treated like a paste
     /// so this isn't useful for sending escape sequences. For that,
     /// individual key input should be used.

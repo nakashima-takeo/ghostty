@@ -266,6 +266,7 @@ pub const StreamHandler = struct {
             .linefeed_mode,
             .kitty_clipboard_grant_read,
             .kitty_clipboard_grant_write,
+            .flush,
             => false,
         };
     }

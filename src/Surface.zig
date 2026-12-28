@@ -1030,6 +1030,12 @@ fn queueIo(
     self.io.queueMessage(msg, mutex);
 }
 
+/// Call back once all the input that the surface received before this was
+/// written to its external pty, or dropped.
+pub fn flushInput(self: *Surface, flush: termio.Message.Flush) void {
+    self.queueIo(.{ .flush = flush }, .unlocked);
+}
+
 /// Forces the surface to render. This is useful for when the surface
 /// is in the middle of animation (such as a resize, etc.) or when
 /// the render timer is managed manually by the apprt.
@@ -6812,6 +6818,35 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "flushInput isn't dropped in readonly mode" {
+    const testing = std.testing;
+
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.readonly = true;
+    surface.io.mailbox = try .initSPSC(testing.allocator);
+    defer surface.io.mailbox.deinit(testing.allocator);
+
+    var flushed: usize = 0;
+    surface.queueIo(.{ .write_stable = "a" }, .unlocked);
+    surface.flushInput(.{
+        .callback = struct {
+            fn callback(ud: ?*anyopaque) callconv(.c) void {
+                const count: *usize = @ptrCast(@alignCast(ud.?));
+                count.* += 1;
+            }
+        }.callback,
+        .userdata = &flushed,
+    });
+    surface.queueIo(.{ .write_stable = "b" }, .unlocked);
+
+    const queue = surface.io.mailbox.spsc.queue;
+    const flush = queue.pop(global.io()).?.flush;
+    try testing.expect(queue.pop(global.io()) == null);
+    flush.callback(flush.userdata);
+    try testing.expectEqual(1, flushed);
 }
 
 test "Mouse.click_state holds every button" {

@@ -513,6 +513,7 @@ typedef void (*ghostty_surface_external_resize_cb)(void*,
                                                    uint32_t);
 typedef void (*ghostty_surface_external_clear_cb)(void*);
 typedef void (*ghostty_surface_external_reset_cb)(void*);
+typedef void (*ghostty_surface_flush_input_cb)(void*);
 
 // Connects a surface to a pty that belongs to another process. The surface
 // draws the output it is given and encodes input, but starts no command.
@@ -1392,7 +1393,7 @@ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 // pty set. Returns NULL on failure, for example if a file of the "input"
 // configuration can't be read. Free the result with ghostty_launch_free.
 //
-// Unlike the rest of these APIs, call this from the thread that calls
+// Unlike most of these APIs, call this from the thread that calls
 // ghostty_app_tick. The surface can be created at any time before or after, or
 // not at all. The "initial-command" configuration is only for whatever runs a
 // command first. That is either the first successful call of this, or a
@@ -1455,6 +1456,26 @@ GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t,
                                                  uint64_t,
                                                  const char* const*,
                                                  bool);
+
+// Call back once write_cb got all the input that the surface received before
+// this. After that, the embedder can stop using the pty without losing input.
+//
+// Unlike most of these APIs, call this from the thread that calls
+// ghostty_app_tick, like the functions that the input comes from. This doesn't
+// wait for the callback.
+//
+// The callback gets the given userdata. It is called exactly once, on the same
+// thread as the callbacks of ghostty_surface_external_s, and the same rules
+// apply to it. It is also called if the surface drops its input, because it is
+// read-only or because the command exited. If the surface is freed first, it
+// isn't called: that can no longer happen once ghostty_surface_free returned.
+//
+// Input that the surface still holds back is not included. That is an
+// unfinished key sequence, text that is being composed, and a paste that waits
+// for the clipboard or for a confirmation.
+GHOSTTY_API void ghostty_surface_flush_input(ghostty_surface_t,
+                                                ghostty_surface_flush_input_cb,
+                                                void*);
 
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
