@@ -325,7 +325,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
                 .palette = .default,
             },
             .kitty_image_storage_limit = opts.config.image_storage_limit,
-            .kitty_image_loading_limits = .allWithTempDir(global.tmpDirPath()),
+            .kitty_image_loading_limits = imageLoadingLimits(&opts.backend),
         };
     });
     errdefer term.deinit(alloc);
@@ -555,7 +555,21 @@ fn applyConfigLocked(self: *Termio) void {
 
     // Set the image limits
     self.terminal.setKittyGraphicsSizeLimit(self.alloc, config.image_storage_limit);
-    self.terminal.setKittyGraphicsLoadingLimits(.allWithTempDir(global.tmpDirPath()));
+    self.terminal.setKittyGraphicsLoadingLimits(imageLoadingLimits(&self.backend));
+}
+
+/// Where the terminal may load images from.
+///
+/// The owner of an external pty processes the same output, and loading an
+/// image can delete the file or the shared memory. So only the owner does it,
+/// and we only take images whose data is part of the output.
+fn imageLoadingLimits(
+    backend: *const termio.Backend,
+) terminalpkg.kitty.graphics.LoadingImage.Limits {
+    return switch (backend.*) {
+        .exec => .allWithTempDir(global.tmpDirPath()),
+        .external => .direct,
+    };
 }
 
 /// The longest unfinished sequence that a snapshot may contain.
@@ -1429,6 +1443,60 @@ test "external: flush after the command exited" {
     t.io.queueMessage(.{ .write_stable = "a" }, .unlocked);
     t.io.queueMessage(.{ .flush = .{ .callback = TestExternal.flush, .userdata = t } }, .unlocked);
     try t.expectWritten("<flush>");
+}
+
+test "external: images are only loaded from the output" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const t: *TestExternal = try .create(null);
+    defer t.destroy();
+
+    // This has the name and the directory that a temporary file must have.
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const path = try alloc.print(
+        "/tmp/ghostty-test-{s}-tty-graphics-protocol-image.data",
+        .{tmp_dir.sub_path},
+    );
+    defer alloc.free(path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "abc" });
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    const output = try alloc.print(
+        "\x1B_Ga=t,i=1,f=24,s=1,v=1,t=f;{0b64}\x1B\\" ++
+            "\x1B_Ga=t,i=2,f=24,s=1,v=1,t=t;{0b64}\x1B\\" ++
+            "\x1B_Ga=t,i=3,f=24,s=1,v=1,t=d;{1b64}\x1B\\",
+        .{ path, "abc" },
+    );
+    defer alloc.free(output);
+
+    const snapshot = try testSnapshot(.{ .cols = 20, .rows = 5 }, "", .ground);
+    defer alloc.free(snapshot);
+
+    for (0..4) |i| {
+        switch (i) {
+            0 => {},
+            1 => _ = t.io.reset(),
+            2 => {
+                var config: DerivedConfig = try .init(alloc, &t.config);
+                try t.io.changeConfig(&t.thread_data, &config);
+            },
+            3 => try t.io.restoreSnapshot(snapshot),
+            else => unreachable,
+        }
+
+        for ([_][]const u8{ "", "\x1B[?1049h" }) |screen| {
+            t.io.processOutput(screen);
+            t.io.processOutput(output);
+            const images = &t.io.terminal.screens.active.kitty_images;
+            try testing.expect(images.imageById(1) == null);
+            try testing.expect(images.imageById(2) == null);
+            try testing.expect(images.imageById(3) != null);
+            try std.Io.Dir.cwd().access(io, path, .{});
+        }
+        t.io.processOutput("\x1B[?1049l");
+    }
 }
 
 test "external: configured input is not sent" {

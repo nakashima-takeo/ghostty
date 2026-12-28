@@ -524,6 +524,11 @@ typedef void (*ghostty_surface_flush_input_cb)(void*);
 // OSC 5522). It reports changes of its own focus, visibility, and color
 // scheme.
 //
+// The surface only loads images whose data is part of the output. It never
+// opens or deletes a file or shared memory for an image, whatever the output
+// says. The owner has to do that and give the surface the data instead, either
+// in the output or with a snapshot.
+//
 // Both have to agree on the width of text. For libghostty-vt, set the default
 // of mode 2027 with GHOSTTY_TERMINAL_OPT_MODE_DEFAULT. It has to be true if
 // the "grapheme-width-method" configuration is "unicode", and false if it's
