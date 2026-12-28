@@ -544,9 +544,50 @@ pub const TerminalFormatter = struct {
         screen_formatter.pin_map = self.pin_map;
         try screen_formatter.format(writer);
 
+        // Extra screen state is emitted last, but the cursor may have to be
+        // emitted before the scrolling region.
+        screen_formatter.content = .none;
+        screen_formatter.extra = self.extra.screen;
+        screen_formatter.cursor_text = self.content != .none;
+
+        // In origin mode (DECOM), which the modes above restore, CUP counts
+        // from the top-left of the scrolling region and can't leave it, but
+        // restoring a saved cursor (DECRC) can.
+        const origin_region: ?Terminal.ScrollingRegion = if (self.opts.emit == .vt and
+            self.extra.modes and
+            self.extra.scrolling_region and
+            self.terminal.modes.get(.origin))
+            self.terminal.scrolling_region
+        else
+            null;
+        const cursor_outside = self.extra.screen.cursor and outside: {
+            const region = origin_region orelse break :outside false;
+            const cursor = &self.terminal.screens.active.cursor;
+            break :outside cursor.x < region.left or cursor.x > region.right or
+                cursor.y < region.top or cursor.y > region.bottom;
+        };
+
+        // Emit a cursor outside of the region while the region is still the
+        // full screen, save it (DECSC), and restore it (DECRC) after the
+        // region. This also restores the pending wrap and the origin mode.
+        // It replaces the saved cursor, which the formatter does not emit.
+        const save_cursor = if (cursor_outside) "\x1b7" else "";
+        const restore_cursor = if (cursor_outside) "\x1b8" else "";
+        if (cursor_outside) {
+            screen_formatter.extra = .none;
+            screen_formatter.extra.cursor = true;
+            try screen_formatter.format(writer);
+            screen_formatter.extra = self.extra.screen;
+            screen_formatter.extra.cursor = false;
+        } else if (origin_region) |region| {
+            screen_formatter.cursor_origin = .{ .x = region.left, .y = region.top };
+        }
+
         // Extra terminal state to emit after the screen contents so that
         // it doesn't impact the emitted contents.
         if (self.opts.emit == .vt) {
+            try writer.writeAll(save_cursor);
+
             // Emit scrolling region using DECSTBM and DECSLRM
             if (self.extra.scrolling_region) {
                 const region = &self.terminal.scrolling_region;
@@ -563,6 +604,8 @@ pub const TerminalFormatter = struct {
                     try writer.print("\x1b[{d};{d}s", .{ region.left + 1, region.right + 1 });
                 }
             }
+
+            try writer.writeAll(restore_cursor);
 
             // Emit keyboard modes such as ModifyOtherKeys
             if (self.extra.keyboard) {
@@ -588,6 +631,8 @@ pub const TerminalFormatter = struct {
                 extra_formatter.extra.scrolling_region = self.extra.scrolling_region;
                 extra_formatter.extra.keyboard = self.extra.keyboard;
                 extra_formatter.extra.pwd = self.extra.pwd;
+                try discarding.writer.writeAll(save_cursor);
+                try discarding.writer.writeAll(restore_cursor);
                 try extra_formatter.format(&discarding.writer);
 
                 m.map.append(
@@ -602,24 +647,6 @@ pub const TerminalFormatter = struct {
         // Emit extra screen state last because terminal state such
         // as scrolling regions can move the cursor, so we have to set
         // cursor last.
-        screen_formatter.content = .none;
-        screen_formatter.extra = self.extra.screen;
-        screen_formatter.cursor_text = self.content != .none;
-
-        // In origin mode (DECOM), which the modes above restore, CUP counts
-        // from the top-left of the scrolling region restored above, so the
-        // cursor position is written relative to it.
-        if (self.opts.emit == .vt and
-            self.extra.modes and
-            self.extra.scrolling_region and
-            self.terminal.modes.get(.origin))
-        {
-            screen_formatter.cursor_origin = .{
-                .x = self.terminal.scrolling_region.left,
-                .y = self.terminal.scrolling_region.top,
-            };
-        }
-
         try screen_formatter.format(writer);
     }
 
@@ -6742,6 +6769,87 @@ test "Terminal vt with cursor in origin mode" {
             t2.screens.active.cursor.pending_wrap,
         );
     }
+}
+
+test "Terminal vt with cursor outside of the region in origin mode" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Each stream moves the cursor and saves it. The last ones leave a
+    // pending wrap after a narrow, wide, styled, and blank cell.
+    const streams = [_][]const u8{
+        "\x1b[1;5H\x1b7",
+        "\x1b[10;5H\x1b7",
+        "\x1b[1;20Hx\x1b7",
+        "\x1b[10;20Hx\x1b7",
+        "\x1b[1;19H\u{3042}\x1b7",
+        "\x1b[1;20H\x1b[1;41mx\x1b[0m\x1b7",
+        "\x1b[1;20Hx\x1b7\x1b[X",
+        "\x1b[1;20Hx\x1b[3;44m\x1b(0\x1b7",
+    };
+    // The left and right margins need mode 69.
+    const regions = [_][]const u8{
+        "\x1b[3;8r",
+        "\x1b[?69h\x1b[7;15s",
+        "\x1b[?69h\x1b[3;8r\x1b[7;15s",
+    };
+    for (streams) |stream| for (regions) |region| for ([_]bool{ true, false }) |content| {
+        var t = try Terminal.init(io, alloc, .{ .cols = 20, .rows = 10 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+
+        // Fill the screen (DECALN), so that a cell written to another row
+        // is a difference.
+        s.nextSlice("\x1b#8\x1b[?6h");
+        s.nextSlice(stream);
+        s.nextSlice(region);
+        s.nextSlice("\x1b8");
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var pin_map: PinMap.Map = .empty;
+        defer pin_map.deinit(alloc);
+        var formatter: TerminalFormatter = .init(&t, .{ .emit = .vt, .unwrap = true });
+        if (!content) formatter.content = .none;
+        formatter.extra = .all;
+        formatter.pin_map = .{ .alloc = alloc, .map = &pin_map };
+        try formatter.format(&builder.writer);
+        try testing.expectEqual(builder.writer.buffered().len, pin_map.count());
+
+        var t2 = try Terminal.init(io, alloc, .{ .cols = 20, .rows = 10 });
+        defer t2.deinit(alloc);
+        var s2 = t2.vtStream();
+        defer s2.deinit();
+        s2.nextSlice(builder.writer.buffered());
+
+        try testing.expect(t2.modes.get(.origin));
+        try testing.expectEqual(t.scrolling_region, t2.scrolling_region);
+
+        const screen = t.screens.active;
+        const screen2 = t2.screens.active;
+        try testing.expectEqual(screen.cursor.x, screen2.cursor.x);
+        try testing.expectEqual(screen.cursor.y, screen2.cursor.y);
+        try testing.expectEqual(screen.cursor.pending_wrap, screen2.cursor.pending_wrap);
+        try testing.expect(screen.cursor.style.eql(screen2.cursor.style));
+        try testing.expectEqual(screen.charset, screen2.charset);
+
+        // The cells are the same, or none are left without the content.
+        var empty = try Terminal.init(io, alloc, .{ .cols = 20, .rows = 10 });
+        defer empty.deinit(alloc);
+        var expected: std.Io.Writer.Allocating = .init(alloc);
+        defer expected.deinit();
+        formatter = .init(if (content) &t else &empty, .vt);
+        formatter.extra = .none;
+        try formatter.format(&expected.writer);
+        var actual: std.Io.Writer.Allocating = .init(alloc);
+        defer actual.deinit();
+        formatter = .init(&t2, .vt);
+        formatter.extra = .none;
+        try formatter.format(&actual.writer);
+        try testing.expectEqualStrings(expected.writer.buffered(), actual.writer.buffered());
+    };
 }
 
 test "Terminal vt with cursor in origin mode without the region" {
