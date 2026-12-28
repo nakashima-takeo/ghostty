@@ -1112,6 +1112,7 @@ pub const PageListFormatter = struct {
             br = br.rightWrap(1) orelse br;
         }
 
+        const whole = self.top_left == null and self.bottom_right == null;
         var page_state: ?PageFormatter.TrailingState = null;
         var iter = tl.pageIterator(.right_down, br);
         while (iter.next()) |chunk| {
@@ -1123,6 +1124,7 @@ pub const PageListFormatter = struct {
             formatter.end_y = chunk.end - 1;
             formatter.trailing_state = page_state;
             formatter.rectangle = self.rectangle;
+            formatter.whole = whole;
 
             // For rectangle selection, apply start_x and end_x to all chunks
             if (self.rectangle) {
@@ -1158,7 +1160,9 @@ pub const PageListFormatter = struct {
 
             // The last row needs no newline after it.
             const count = state.rows - 1;
-            try writer.splatBytesAll("\r\n", count);
+            const first = if (whole) state.wrap.sequence() else "\r\n";
+            try writer.writeAll(first);
+            try writer.splatBytesAll("\r\n", count - 1);
 
             // Each newline maps to the row it ends, as between pages:
             // the first one to the end of the last row with text.
@@ -1173,7 +1177,7 @@ pub const PageListFormatter = struct {
                         .node = pin.node,
                         .x = if (i == 0) pin.x else 0,
                         .y = pin.y,
-                    }, 2) catch return error.WriteFailed;
+                    }, if (i == 0) first.len else 2) catch return error.WriteFailed;
                 }
             }
         }
@@ -1216,6 +1220,11 @@ pub const PageFormatter = struct {
     /// the first and last.
     rectangle: bool,
 
+    /// Whether the page is part of a whole list that is formatted. This
+    /// assumes that a terminal of the same width replays VT output, so that
+    /// every row ends in the last column.
+    whole: bool,
+
     /// If non-null, then `map` will contain the x/y coordinate of every
     /// byte written to the writer offset by the byte index. It is the
     /// caller's responsibility to free the map.
@@ -1248,6 +1257,8 @@ pub const PageFormatter = struct {
     pub const TrailingState = struct {
         rows: usize = 0,
         cells: usize = 0,
+
+        /// How the first of the rows ends.
         wrap: Wrap = .none,
 
         pub const empty: TrailingState = .{ .rows = 0, .cells = 0 };
@@ -1262,7 +1273,8 @@ pub const PageFormatter = struct {
         /// Its last cell is printed, so the next character wraps.
         character,
 
-        /// Its last cell is a spacer head, so only a wide character wraps.
+        /// Its last cell is a spacer head or blank, so only a wide character
+        /// wraps.
         wide_character,
 
         fn init(cells: []const Cell) Wrap {
@@ -1270,7 +1282,12 @@ pub const PageFormatter = struct {
             return switch (last.wide) {
                 .spacer_head => .wide_character,
                 .spacer_tail => .character,
-                .narrow, .wide => if (isPrinted(last)) .character else .none,
+                .narrow, .wide => if (isPrinted(last))
+                    .character
+                else if (last.isEmpty())
+                    .wide_character
+                else
+                    .none,
             };
         }
 
@@ -1280,6 +1297,19 @@ pub const PageFormatter = struct {
                 .none => false,
                 .character => isPrinted(first),
                 .wide_character => first.wide == .wide,
+            };
+        }
+
+        /// The sequence that ends the row if the next row doesn't wrap it.
+        /// The rows stay joined if a character wraps, so print one and
+        /// erase it (BS, ECH). This assumes that the terminal that replays
+        /// it has the same width. In another width the character may not
+        /// wrap, and text of the row is erased.
+        fn sequence(self: Wrap) []const u8 {
+            return switch (self) {
+                .none => "\r\n",
+                .character => " \x08\x1b[X",
+                .wide_character => "\u{3000}\x08\x08\x1b[2X",
             };
         }
     };
@@ -1295,6 +1325,7 @@ pub const PageFormatter = struct {
             .end_x = null,
             .end_y = null,
             .rectangle = false,
+            .whole = false,
             .point_map = null,
             .trailing_state = null,
         };
@@ -1488,18 +1519,16 @@ pub const PageFormatter = struct {
             const blank_row = !Cell.hasTextAny(cells_subset) and
                 !(emit == .vt and hasBackgroundAny(cells_subset));
 
-            // The cells of a wrapped row and of the row after it can be
-            // erased or moved without resetting the wrap. In VT output the
-            // rows then don't wrap when they are printed, so they need the
-            // newline that the wrap left out.
-            const wrapped = !blank_row and wrap.wraps(&cells_subset[0]);
-            if (wrap != .none and !wrapped) blank_rows += 1;
-            wrap = .none;
-
             if (blank_row) {
                 blank_rows += 1;
                 continue;
             }
+
+            // A wrapped row needs no newline in VT output if this row wraps
+            // it when it's printed. The first cell of this row can be erased
+            // or moved without resetting the wrap, and then it doesn't.
+            const wrapped = blank_rows == 1 and wrap.wraps(&cells_subset[0]);
+            if (wrapped) blank_rows = 0;
 
             if (blank_rows > 0) {
                 // Reset style before emitting newlines to prevent background
@@ -1526,7 +1555,12 @@ pub const PageFormatter = struct {
                     .html => "\n",
                 };
 
-                for (0..blank_rows) |_| try writer.writeAll(sequence);
+                const first_sequence = if (emit == .vt and self.whole)
+                    wrap.sequence()
+                else
+                    sequence;
+                try writer.writeAll(first_sequence);
+                for (1..blank_rows) |_| try writer.writeAll(sequence);
 
                 // \r and \n map to the row that ends with this newline.
                 // If we're continuing (trailing state) then this will be
@@ -1542,7 +1576,7 @@ pub const PageFormatter = struct {
                     map.map.appendNTimes(
                         map.alloc,
                         .{ .x = start.x, .y = start.y },
-                        sequence.len,
+                        first_sequence.len,
                     ) catch return error.WriteFailed;
 
                     // All others have x = 0 since they reference their prior
@@ -1561,13 +1595,11 @@ pub const PageFormatter = struct {
             }
 
             // If we're not wrapped, we always add a newline so after
-            // the row is printed we can add a newline.
-            if (!row.wrap or !self.opts.unwrap) {
-                blank_rows += 1;
-            } else if (comptime emit == .vt) {
-                wrap = .init(cells_subset);
-                if (wrap == .none) blank_rows += 1;
-            }
+            // the row is printed we can add a newline. In VT output, how a
+            // wrapped row ends depends on the next row.
+            const unwrap = row.wrap and self.opts.unwrap;
+            if (emit == .vt or !unwrap) blank_rows += 1;
+            wrap = if (emit == .vt and unwrap) .init(cells_subset) else .none;
 
             // If the row doesn't continue a wrap then we need to reset
             // our blank cell count. VT steps over blank cells, which it
@@ -8507,32 +8539,67 @@ test "Page VT unwrap steps over blanks before a wrapped wide character" {
     );
 }
 
-test "Page VT unwrap only joins rows that wrap when they are printed" {
+test "Page VT unwrap ends wrapped rows that the next row doesn't wrap" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
 
-    for ([_][2][]const u8{
-        .{ "abcdefg", "abcdefg" },
-        .{ "abcd中", "abcd中" },
+    // The input, and the output for a part of a list and for a whole one.
+    for ([_][3][]const u8{
+        .{ "abcdefg", "abcdefg", "abcdefg" },
+        .{ "abcd中", "abcd中", "abcd中" },
         // The next row is blank.
-        .{ "abcdefg\r\x1b[K\nh", "abcde\r\n\r\nh" },
+        .{
+            "abcdefg\r\x1b[K\nh",
+            "abcde\r\n\r\nh",
+            "abcde \x08\x1b[X\r\nh",
+        },
         // The next row starts with a blank cell.
-        .{ "abcdefg\r\x1b[X", "abcde\r\n\x1b[1Cg" },
+        .{
+            "abcdefg\r\x1b[X",
+            "abcde\r\n\x1b[1Cg",
+            "abcde \x08\x1b[X\x1b[1Cg",
+        },
         // The next row starts with a cell that only has a background.
-        .{ "abcdefg\r\x1b[41m\x1b[X", "abcde\r\n\x1b[0m\x1b[48;5;1m\x1b[1X\x1b[1C\x1b[0mg" },
-        // The next row starts with a narrow character after a spacer head.
-        .{ "abcd中\rf\x1b[K", "abcd\r\nf" },
+        .{
+            "abcdefg\r\x1b[41m\x1b[X",
+            "abcde\r\n\x1b[0m\x1b[48;5;1m\x1b[1X\x1b[1C\x1b[0mg",
+            "abcde \x08\x1b[X\x1b[0m\x1b[48;5;1m\x1b[1X\x1b[1C\x1b[0mg",
+        },
+        // The next row starts with a narrow character or a blank cell after
+        // a wide character that didn't fit.
+        .{
+            "abcd中\rf\x1b[K",
+            "abcd\x1b[1C\r\nf",
+            "abcd\x1b[1C\u{3000}\x08\x08\x1b[2Xf",
+        },
+        .{
+            "abcd中g\r\x1b[2X",
+            "abcd\x1b[1C\r\n\x1b[2Cg",
+            "abcd\x1b[1C\u{3000}\x08\x08\x1b[2X\x1b[2Cg",
+        },
+        .{
+            "abcd中g\r\x1b[K\nh",
+            "abcd\r\n\r\nh",
+            "abcd\u{3000}\x08\x08\x1b[2X\r\nh",
+        },
         // The background fills the next row if wrapping scrolls.
-        .{ "abcde\x1b[41mfg", "abcde\x1b[0m\x1b[48;5;1mf\x1b[0m\x1b[K\x1b[0m\x1b[48;5;1mg\x1b[0m" },
-        .{ "abcde\x1b[41mfghij", "abcde\x1b[0m\x1b[48;5;1mfghij\x1b[0m" },
-    }) |case| {
-        const input, const expected = case;
+        .{
+            "abcde\x1b[41mfg",
+            "abcde\x1b[0m\x1b[48;5;1mf\x1b[0m\x1b[K\x1b[0m\x1b[48;5;1mg\x1b[0m",
+            "abcde\x1b[0m\x1b[48;5;1mf\x1b[0m\x1b[K\x1b[0m\x1b[48;5;1mg\x1b[0m",
+        },
+        .{
+            "abcde\x1b[41mfghij",
+            "abcde\x1b[0m\x1b[48;5;1mfghij\x1b[0m",
+            "abcde\x1b[0m\x1b[48;5;1mfghij\x1b[0m",
+        },
+    }) |case| for (case[1..], [_]bool{ false, true }) |expected, whole| {
         var t = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 4 });
         defer t.deinit(alloc);
         var s = t.vtStream();
         defer s.deinit();
-        s.nextSlice(input);
+        s.nextSlice(case[0]);
 
         var builder: std.Io.Writer.Allocating = .init(alloc);
         defer builder.deinit();
@@ -8540,11 +8607,12 @@ test "Page VT unwrap only joins rows that wrap when they are printed" {
         defer point_map.deinit(alloc);
         var formatter: PageFormatter = .init(t.screens.active.pages.pages.last.?.page(), .vt);
         formatter.opts.unwrap = true;
+        formatter.whole = whole;
         formatter.point_map = .{ .alloc = alloc, .map = &point_map };
         try formatter.format(&builder.writer);
         try testing.expectEqualStrings(expected, builder.writer.buffered());
         try testing.expectEqual(expected.len, point_map.items.len);
-    }
+    };
 }
 
 test "Terminal vt unwrap restores wrapped rows" {
@@ -8553,6 +8621,7 @@ test "Terminal vt unwrap restores wrapped rows" {
     const io = testing.io;
 
     const rows = "0123456789abcdefghijABCDEFGHIJ";
+    const zsh = "> \x1b[K\x1b[?2004he\x08echo abc \r\x1b[K";
     for ([_][]const u8{
         // Modes that change how text is printed, with rows in the history
         // and with a pending wrap.
@@ -8576,6 +8645,17 @@ test "Terminal vt unwrap restores wrapped rows" {
         "\x1b[2;4r\x1b[2;1H" ++ rows ++ rows ++ "\x1b[r\x1b[Hab\x1b[K",
         // A wide character that didn't fit.
         "ab\x1b[10G\u{3042}",
+        // The next row was erased or printed again.
+        "ab\x1b[10G\u{3042}cd\r\x1b[2X",
+        "ab\x1b[10G\u{3042}cd\re",
+        // The output of zsh for a command that fills the row. It wraps with
+        // a space that it erases. The row is on the screen, in the history,
+        // and at the end.
+        zsh ++ "\x1b[K\x1b[?2004l\r\r\nabc\r\n",
+        zsh ++ "\x1b[K\x1b[?2004l\r\r\nabc\r\n" ++ rows ++ rows,
+        zsh,
+        // The erased row has a background.
+        rows[0..10] ++ " \r\x1b[42m\x1b[K\x1b[0m\r\nabc\r\n" ++ rows ++ rows,
         // A background after wrapping in the middle of the screen, which
         // is written at the bottom because of the history.
         "\n\n\n\n\n\n\n\n\x1b[1;1H" ++ rows[0..10] ++ "\x1b[42mab",
@@ -8627,7 +8707,123 @@ test "Terminal vt unwrap restores wrapped rows" {
         formatter.extra = .none;
         try formatter.format(&actual.writer);
         try testing.expectEqualStrings(expected.writer.buffered(), actual.writer.buffered());
+
+        // The same rows are joined.
+        const pages = &t.screens.active.pages;
+        const pages2 = &t2.screens.active.pages;
+        try testing.expectEqual(pages.total_rows, pages2.total_rows);
+        var it = pages.rowIterator(.right_down, .{ .screen = .{} }, null);
+        var it2 = pages2.rowIterator(.right_down, .{ .screen = .{} }, null);
+        while (it.next()) |pin| try testing.expectEqual(
+            pin.rowAndCell().row.wrap,
+            it2.next().?.rowAndCell().row.wrap,
+        );
     };
+}
+
+test "Terminal vt unwrap restores the text that is copied" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The output of zsh for a command that fills the row. It wraps with a
+    // space that it erases, which leaves a blank row after the command.
+    const zsh = "> \x1b[K\x1b[?2004he\x08echo abc \r\x1b[K";
+    const enter = "\x1b[K\x1b[?2004l\r\r\nabc\r\n";
+    for ([_][3][]const u8{
+        // The input, what is printed after the terminal is restored, and
+        // the text.
+        .{ zsh ++ enter, "x", "> echo abc\nabc\nx" },
+        .{ zsh ++ enter ++ "\n\n\n\n\n\n", "x", "> echo abc\nabc\n\n\n\n\n\n\nx" },
+        .{ zsh, "de", "> echo abcde" },
+        .{ "> echo 12\u{3042}\r\x1b[K" ++ enter, "x", "> echo 12\nabc\nx" },
+    }) |case| {
+        const input, const more, const text = case;
+        var t = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(input);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var formatter: TerminalFormatter = .init(&t, .{
+            .emit = .vt,
+            .unwrap = true,
+            .trim = false,
+        });
+        formatter.extra = .all;
+        try formatter.format(&builder.writer);
+        var t2 = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+        defer t2.deinit(alloc);
+        var s2 = t2.vtStream();
+        defer s2.deinit();
+        s2.nextSlice(builder.writer.buffered());
+
+        s.nextSlice(more);
+        s2.nextSlice(more);
+        for ([_]*Terminal{ &t, &t2 }) |v| {
+            const actual = try v.screens.active.dumpStringAllocUnwrapped(
+                alloc,
+                .{ .screen = .{} },
+            );
+            defer alloc.free(actual);
+            try testing.expectEqualStrings(text, actual);
+        }
+    }
+}
+
+test "Screen vt unwrap of a selection doesn't erase text" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The next row is blank, starts with blank cells, or doesn't start with
+    // the wide character that wrapped.
+    for ([_][2][]const u8{
+        .{ "abcdefghij \r\x1b[K\r\nxyz", "abcdefghijxyz" },
+        .{ "abcdefghijklmno\r\x1b[3X", "abcdefghijno" },
+        .{ "abcdefghi\u{3042}kl\r\x1b[2X", "abcdefghikl" },
+    }) |case| {
+        const input, const text = case;
+        var t = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(input);
+
+        // From each column of the first row to the end.
+        const pages = &t.screens.active.pages;
+        for (0..9) |start_x| for ([_]size.CellCountInt{ 8, 9, 10, 11, 12, 14 }) |cols| {
+            var formatter: ScreenFormatter = .init(t.screens.active, .{
+                .emit = .vt,
+                .unwrap = true,
+                .trim = false,
+            });
+            formatter.content = .{ .selection = .init(
+                pages.pin(.{ .screen = .{ .x = @intCast(start_x) } }).?,
+                pages.getBottomRight(.screen).?,
+                false,
+            ) };
+            formatter.extra = .none;
+            var builder: std.Io.Writer.Allocating = .init(alloc);
+            defer builder.deinit();
+            try formatter.format(&builder.writer);
+
+            var t2 = try Terminal.init(io, alloc, .{ .cols = cols, .rows = 8 });
+            defer t2.deinit(alloc);
+            var s2 = t2.vtStream();
+            defer s2.deinit();
+            s2.nextSlice(builder.writer.buffered());
+            const contents = try t2.screens.active.dumpStringAlloc(alloc, .{ .screen = .{} });
+            defer alloc.free(contents);
+
+            var printed: std.ArrayList(u8) = .empty;
+            defer printed.deinit(alloc);
+            for (contents) |c| if (c != ' ' and c != '\n') try printed.append(alloc, c);
+            try testing.expectEqualStrings(text[start_x..], printed.items);
+        };
+    }
 }
 
 test "Terminal vt restores gaps and cells that only have a background" {
