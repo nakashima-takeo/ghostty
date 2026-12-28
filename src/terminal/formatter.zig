@@ -929,21 +929,23 @@ pub const ScreenFormatter = struct {
             // restore the cursor (DECRC), which sets the wrap again over a
             // blank cell. This replaces the saved cursor, which the
             // formatter does not emit.
-            if (blank) {
-                try writer.writeAll(" \x1b7\x1b[X\x1b8");
-                break :cursor;
+            if (blank) try writer.writeAll(" \x1b7\x1b[X");
+
+            // Reformat the cell, which sets the proper pending wrap state if
+            // it has text, and restores the background if it's blank.
+            if (self.cursor_text) {
+                var cell_formatter: PageFormatter = .init(
+                    cursor.page_pin.node.page(),
+                    self.opts,
+                );
+                cell_formatter.start_x = cursor.x;
+                cell_formatter.end_x = cursor.x;
+                cell_formatter.start_y = cursor.page_pin.y;
+                cell_formatter.end_y = cursor.page_pin.y;
+                try cell_formatter.format(writer);
             }
 
-            // Reformat the cell which sets the proper pending wrap state.
-            var cell_formatter: PageFormatter = .init(
-                cursor.page_pin.node.page(),
-                self.opts,
-            );
-            cell_formatter.start_x = cursor.x;
-            cell_formatter.end_x = cursor.x;
-            cell_formatter.start_y = cursor.page_pin.y;
-            cell_formatter.end_y = cursor.page_pin.y;
-            try cell_formatter.format(writer);
+            if (blank) try writer.writeAll("\x1b8");
         }
 
         // Emit current SGR style state
@@ -6022,6 +6024,61 @@ test "Terminal vt cursor preserves pending wrap over a blank cell" {
     try testing.expectEqualStrings(source_contents, target_contents);
 }
 
+test "Terminal vt cursor preserves the background under a pending wrap" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    for ([_][]const u8{
+        "\x1b[42m" ++ "abcd" ++ "\x1b7\x1b[X\x1b8",
+        "\x1b[7;48;2;1;2;3m" ++ "abcd" ++ "\x1b7\x1b[2K\x1b8",
+        "\x1b[42m" ++ "ab\u{1F600}" ++ "\x1b7\x1b[2K\x1b8" ++ "\x1b[0m",
+    }) |input| {
+        var source = try Terminal.init(io, alloc, .{ .cols = 4, .rows = 2 });
+        defer source.deinit(alloc);
+        var source_stream = source.vtStream();
+        defer source_stream.deinit();
+        source_stream.nextSlice(input);
+        const cursor = &source.screens.active.cursor;
+        try testing.expect(cursor.pending_wrap);
+        try testing.expect(cursor.page_cell.content_tag != .codepoint);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var pin_map: PinMap.Map = .empty;
+        defer pin_map.deinit(alloc);
+        var formatter: TerminalFormatter = .init(&source, .vt);
+        formatter.extra = .all;
+        formatter.pin_map = .{ .alloc = alloc, .map = &pin_map };
+        try formatter.format(&builder.writer);
+        try testing.expectEqual(builder.writer.buffered().len, pin_map.count());
+
+        var target = try Terminal.init(io, alloc, .{ .cols = 4, .rows = 2 });
+        defer target.deinit(alloc);
+        var target_stream = target.vtStream();
+        defer target_stream.deinit();
+        target_stream.nextSlice(builder.writer.buffered());
+
+        const cursor2 = &target.screens.active.cursor;
+        try testing.expect(cursor2.pending_wrap);
+        try testing.expect(cursor.style.eql(cursor2.style));
+        for (0..4) |x| {
+            const cell = source.screens.active.pages.getCell(
+                .{ .active = .{ .x = @intCast(x) } },
+            ).?.cell;
+            const cell2 = target.screens.active.pages.getCell(
+                .{ .active = .{ .x = @intCast(x) } },
+            ).?.cell;
+            try testing.expectEqual(cell.content_tag, cell2.content_tag);
+            if (cell.content_tag == .codepoint) {
+                try testing.expectEqual(cell.codepoint(), cell2.codepoint());
+            } else {
+                try testing.expect(PageFormatter.sameBackground(cell, cell2));
+            }
+        }
+    }
+}
+
 test "Terminal vt without content preserves pending wrap over a blank cell" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -6037,6 +6094,7 @@ test "Terminal vt without content preserves pending wrap over a blank cell" {
         "\x1b[1\"q" ++ "\x1b]8;;http://example.com\x1b\\" ++ "abcd",
         "\x1b[4h" ++ "\x1b[1;2r" ++ "\x1b[?6h" ++ "abcd",
         "1\r\n2\r\n3\r\n4\r\n" ++ "\x1b[1Aabcd",
+        "\x1b[42m" ++ "abcd" ++ "\x1b7\x1b[X\x1b8",
     }) |input| {
         var source = try Terminal.init(io, alloc, .{ .cols = 4, .rows = 3 });
         defer source.deinit(alloc);
@@ -6905,6 +6963,7 @@ test "Terminal vt with cursor outside of the region in origin mode" {
         "\x1b[1;19H\u{3042}\x1b7",
         "\x1b[1;20H\x1b[1;41mx\x1b[0m\x1b7",
         "\x1b[1;20Hx\x1b7\x1b[X",
+        "\x1b[1;20H\x1b[41mx\x1b7\x1b[X",
         "\x1b[1;20Hx\x1b[3;44m\x1b(0\x1b7",
     };
     // The left and right margins need mode 69.
