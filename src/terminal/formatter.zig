@@ -419,6 +419,31 @@ pub const TerminalFormatter = struct {
                 if (current != default_val) try writeMode(writer, mode, current);
             }
 
+            // Setting any of these switches to the alternate screen, and
+            // resetting any of them back to the primary screen, so they can
+            // be set while the primary screen is active. Prefer to reset 47
+            // because the others change more than the screen.
+            if (self.terminal.screens.active_key == .primary) {
+                try self.writeModeInEffect(
+                    writer,
+                    &.{
+                        .alt_screen_save_cursor_clear_enter,
+                        .alt_screen,
+                        .alt_screen_legacy,
+                    },
+                    null,
+                );
+
+                // Resetting 1049 also restored the cursor and with it the
+                // origin mode. The formatter emits the rest of it later.
+                if (self.terminal.modes.get(.origin) and
+                    self.terminal.modes.get(.alt_screen_legacy) and
+                    self.terminal.modes.get(.alt_screen))
+                {
+                    try writeMode(writer, .origin, true);
+                }
+            }
+
             // Only one mouse event and format is in effect: the last one that
             // was set, or none if a mode was reset after that.
             try self.writeModeInEffect(
@@ -601,7 +626,8 @@ pub const TerminalFormatter = struct {
     /// Of the given modes, only one is in effect even if more are set. All
     /// set modes were written in the order of the enum, so if that leaves
     /// another one in effect, write what changes it without changing which
-    /// modes are set. The modes must be given in the order of the enum.
+    /// modes are set. The modes must be given in the order of the enum,
+    /// unless none is in effect. Then the last one that isn't set is reset.
     fn writeModeInEffect(
         self: TerminalFormatter,
         writer: *std.Io.Writer,
@@ -6788,6 +6814,58 @@ test "Terminal vt with modes" {
     try testing.expectEqual(t.modes.get(.wraparound), t2.modes.get(.wraparound));
 }
 
+test "Terminal vt with alternate screen modes in any order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const ops = [_][]const u8{
+        "\x1b[?47h",   "\x1b[?47l",
+        "\x1b[?1047h", "\x1b[?1047l",
+        "\x1b[?1049h", "\x1b[?1049l",
+    };
+    for (0..ops.len * ops.len * ops.len) |i| {
+        var t = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 5 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(ops[i / ops.len / ops.len]);
+        s.nextSlice(ops[i / ops.len % ops.len]);
+        s.nextSlice(ops[i % ops.len]);
+
+        // Set what a switch of the screen can change.
+        s.nextSlice("\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[1;31m\x1b(0\x1b[>1u");
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var formatter: TerminalFormatter = .init(&t, .vt);
+        formatter.content = .none;
+        formatter.extra = .all;
+        try formatter.format(&builder.writer);
+
+        var t2 = try Terminal.init(io, alloc, .{ .cols = 10, .rows = 5 });
+        defer t2.deinit(alloc);
+        var s2 = t2.vtStream();
+        defer s2.deinit();
+        s2.nextSlice(builder.writer.buffered());
+
+        try testing.expectEqual(t.screens.active_key, t2.screens.active_key);
+        try testing.expectEqual(t.modes.values, t2.modes.values);
+        try testing.expectEqual(t.scrolling_region, t2.scrolling_region);
+
+        const screen = t.screens.active;
+        const screen2 = t2.screens.active;
+        try testing.expectEqual(screen.cursor.x, screen2.cursor.x);
+        try testing.expectEqual(screen.cursor.y, screen2.cursor.y);
+        try testing.expect(screen.cursor.style.eql(screen2.cursor.style));
+        try testing.expectEqual(screen.charset, screen2.charset);
+        try testing.expectEqual(
+            screen.kitty_keyboard.current(),
+            screen2.kitty_keyboard.current(),
+        );
+    }
+}
+
 test "Terminal vt with mouse modes in any order" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -6841,7 +6919,7 @@ test "Terminal vt with mouse modes in any order" {
     }
 }
 
-test "Terminal vt with mouse modes only repeats a mode if needed" {
+test "Terminal vt with modes only repeats a mode if needed" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -6853,6 +6931,10 @@ test "Terminal vt with mouse modes only repeats a mode if needed" {
         .{ "\x1b[?1000h\x1b[?1003h", "\x1b[?1000h\x1b[?1003h" },
         .{ "\x1b[?1015h\x1b[?1006h", "\x1b[?1006h\x1b[?1015h\x1b[?1006h" },
         .{ "\x1b[?1000h\x1b[?1003h\x1b[?1003l", "\x1b[?1000h\x1b[?1003l" },
+        .{ "\x1b[?1049h", "\x1b[?1049h" },
+        .{ "\x1b[?1049h\x1b[?1049l", "" },
+        .{ "\x1b[?1049h\x1b[?47l", "\x1b[?1049h\x1b[?47l" },
+        .{ "\x1b[?47h\x1b[?1049l", "\x1b[?47h\x1b[?1047l" },
     }) |case| {
         const input, const expected = case;
         var t = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 2 });
