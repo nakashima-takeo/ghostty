@@ -549,6 +549,7 @@ pub const TerminalFormatter = struct {
         // cursor last.
         screen_formatter.content = .none;
         screen_formatter.extra = self.extra.screen;
+        screen_formatter.cursor_text = self.content != .none;
 
         // In origin mode (DECOM), which the modes above restore, CUP counts
         // from the top-left of the scrolling region restored above, so the
@@ -599,6 +600,11 @@ pub const ScreenFormatter = struct {
     /// top-left of the screen unless the output is replayed in origin mode
     /// (DECOM), where CUP counts from the top-left of the scrolling region.
     cursor_origin: CursorOrigin = .{},
+
+    /// Whether the cursor position may include the cell under the cursor,
+    /// which is reprinted to restore a pending wrap. Without it, the pending
+    /// wrap is restored over a blank cell.
+    cursor_text: bool = true,
 
     pub const Content = union(enum) {
         /// Emit no content, only terminal state such as modes, palette, etc.
@@ -739,10 +745,13 @@ pub const ScreenFormatter = struct {
             }
 
             // Pending wrap, we can't use CUP because it resets pending wrap.
-            const start_x = switch (cursor.page_cell.wide) {
-                .spacer_tail => cursor.x - 1,
-                .narrow, .wide, .spacer_head => cursor.x,
-            };
+            const blank = !self.cursor_text or
+                (cursor.page_cell.wide != .spacer_tail and
+                    !cursor.page_cell.hasText());
+            const start_x = if (!blank and cursor.page_cell.wide == .spacer_tail)
+                cursor.x - 1
+            else
+                cursor.x;
 
             // Move cursor to the edge.
             try writer.print(
@@ -756,9 +765,7 @@ pub const ScreenFormatter = struct {
             // restore the cursor (DECRC), which sets the wrap again over a
             // blank cell. This replaces the saved cursor, which the
             // formatter does not emit.
-            if (cursor.page_cell.wide != .spacer_tail and
-                !cursor.page_cell.hasText())
-            {
+            if (blank) {
                 try writer.writeAll(" \x1b7\x1b[X\x1b8");
                 break :cursor;
             }
@@ -5773,6 +5780,76 @@ test "Terminal vt cursor preserves pending wrap over a blank cell" {
     );
     defer alloc.free(target_contents);
     try testing.expectEqualStrings(source_contents, target_contents);
+}
+
+test "Terminal vt without content preserves pending wrap over a blank cell" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    for ([_][]const u8{
+        "abcd",
+        "ab\u{1F600}",
+        "abce\u{301}",
+        "\x1b[?1049h" ++ "abcd",
+        "\x1b[1;4;31;42m" ++ "abcd",
+        "\x1b[7;48;2;1;2;3m" ++ "ab\u{1F600}",
+        "\x1b[1\"q" ++ "\x1b]8;;http://example.com\x1b\\" ++ "abcd",
+        "\x1b[4h" ++ "\x1b[1;2r" ++ "\x1b[?6h" ++ "abcd",
+        "1\r\n2\r\n3\r\n4\r\n" ++ "\x1b[1Aabcd",
+    }) |input| {
+        var source = try Terminal.init(io, alloc, .{ .cols = 4, .rows = 3 });
+        defer source.deinit(alloc);
+        var source_stream = source.vtStream();
+        defer source_stream.deinit();
+        source_stream.nextSlice(input);
+        try testing.expect(source.screens.active.cursor.pending_wrap);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var pin_map: PinMap.Map = .empty;
+        defer pin_map.deinit(alloc);
+        var formatter: TerminalFormatter = .init(&source, .vt);
+        formatter.content = .none;
+        formatter.extra = .all;
+        formatter.pin_map = .{ .alloc = alloc, .map = &pin_map };
+        try formatter.format(&builder.writer);
+        try testing.expectEqual(builder.writer.buffered().len, pin_map.count());
+
+        var target = try Terminal.init(io, alloc, .{ .cols = 4, .rows = 3 });
+        defer target.deinit(alloc);
+        var target_stream = target.vtStream();
+        defer target_stream.deinit();
+        target_stream.nextSlice(builder.writer.buffered());
+
+        // The cells have neither text nor any style.
+        const screen = target.screens.active;
+        try testing.expectEqual(source.screens.active_key, target.screens.active_key);
+        try testing.expectEqual(3, screen.pages.total_rows);
+        for (0..3) |y| for (0..4) |x| {
+            const cell = screen.pages.getCell(.{ .active = .{
+                .x = @intCast(x),
+                .y = @intCast(y),
+            } }).?.cell.*;
+            try testing.expectEqual(0, @as(u64, @bitCast(cell)));
+        };
+
+        // The next character goes on the next row, with the style of the
+        // cursor.
+        const cursor = &screen.cursor;
+        try testing.expect(cursor.pending_wrap);
+        try testing.expectEqual(source.screens.active.cursor.x, cursor.x);
+        try testing.expectEqual(source.screens.active.cursor.y, cursor.y);
+        try testing.expect(source.screens.active.cursor.style.eql(cursor.style));
+        source_stream.nextSlice("X");
+        target_stream.nextSlice("X");
+        try testing.expectEqual(1, cursor.x);
+        try testing.expectEqual(source.screens.active.cursor.x, cursor.x);
+        try testing.expectEqual(source.screens.active.cursor.y, cursor.y);
+        const contents = try screen.dumpStringAlloc(alloc, .{ .active = .{} });
+        defer alloc.free(contents);
+        try testing.expectEqualStrings("X", std.mem.trim(u8, contents, "\n"));
+    }
 }
 
 test "Terminal vt cursor preserves pending wrap after a wide character" {

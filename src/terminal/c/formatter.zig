@@ -72,6 +72,10 @@ pub const TerminalOptions = extern struct {
     /// If null, the entire screen is formatted.
     selection: ?*const CSelection = null,
 
+    /// Emit only the extra state and no content. This is newer than the
+    /// fields above, so a caller may pass a struct that ends before it.
+    omit_content: bool = false,
+
     /// C: GhosttyFormatterTerminalExtra
     pub const Extra = extern struct {
         size: usize = @sizeOf(Extra),
@@ -135,6 +139,13 @@ fn terminal_new_(
 }!*FormatterWrapper {
     const t: *ZigTerminal = (terminal_ orelse return error.InvalidValue).terminal;
 
+    const omit_content = lib.structSizedFieldFits(
+        TerminalOptions,
+        opts.size,
+        "omit_content",
+    ) and opts.omit_content;
+    if (omit_content and opts.selection != null) return error.InvalidValue;
+
     const alloc = lib.alloc.default(alloc_);
     const ptr = alloc.create(FormatterWrapper) catch
         return error.OutOfMemory;
@@ -148,6 +159,7 @@ fn terminal_new_(
     formatter.extra = opts.extra.toZig();
 
     // Setup the content that we're formatting
+    if (omit_content) formatter.content = .none;
     if (opts.selection) |sel| formatter.content = .{
         .selection = sel.toZig() orelse
             return error.InvalidValue,
@@ -640,4 +652,150 @@ test "format html" {
     try testing.expectEqual(Result.success, format_buf(f, &buf, buf.len, &written));
     try testing.expect(written > 0);
     try testing.expect(std.mem.indexOf(u8, buf[0..written], "Html") != null);
+}
+
+test "format vt without content" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        10,
+        4,
+    ));
+    defer terminal_c.free(t);
+
+    // Fill the scrollback and both screens.
+    for (0..8) |_| terminal_c.vt_write(t, "history\r\n", 9);
+    const input = "primary" ++
+        "\x1b[?1049h" ++ "alternate" ++
+        "\x1b[?1h" ++ "\x1b[?1003h" ++ "\x1b[?1006h" ++ "\x1b[?2004h" ++
+        "\x1b[3g" ++ "\x1b[1;4H" ++ "\x1bH" ++
+        "\x1b[2;3r" ++ "\x1b[>4;2m" ++ "\x1b[=5;1u" ++
+        "\x1b]7;file://localhost/tmp\x1b\\" ++
+        "\x1b[1;42m" ++ "\x1b[3;1H" ++ "0123456789";
+    terminal_c.vt_write(t, input, input.len);
+    try testing.expect(t.?.terminal.screens.active.cursor.pending_wrap);
+
+    const opts: TerminalOptions = .{
+        .emit = .vt,
+        .unwrap = false,
+        .trim = true,
+        .omit_content = true,
+        .extra = .{ .palette = false, .modes = true, .scrolling_region = true, .tabstops = true, .pwd = true, .keyboard = true, .screen = .{ .cursor = true, .style = true, .hyperlink = true, .protection = true, .kitty_keyboard = true, .charsets = true } },
+    };
+    var f: Formatter = null;
+    try testing.expectEqual(Result.success, terminal_new(
+        &lib.alloc.test_allocator,
+        &f,
+        t,
+        opts,
+    ));
+    defer free(f);
+    var buf: [1024]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(Result.success, format_buf(f, &buf, buf.len, &written));
+
+    var restored: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &restored,
+        10,
+        4,
+    ));
+    defer terminal_c.free(restored);
+    terminal_c.vt_write(restored, &buf, written);
+
+    // The state is the same.
+    const expected = t.?.terminal;
+    const actual = restored.?.terminal;
+    try testing.expectEqual(.alternate, actual.screens.active_key);
+    try testing.expectEqual(expected.modes.values, actual.modes.values);
+    try testing.expectEqual(expected.flags.mouse_event, actual.flags.mouse_event);
+    try testing.expectEqual(expected.flags.mouse_format, actual.flags.mouse_format);
+    try testing.expect(actual.flags.modify_other_keys_2);
+    try testing.expectEqual(expected.scrolling_region, actual.scrolling_region);
+    for (0..10) |col| try testing.expectEqual(col == 3, actual.tabstops.get(col));
+    try testing.expectEqualStrings(expected.getPwd().?, actual.getPwd().?);
+    try testing.expectEqual(5, actual.screens.active.kitty_keyboard.current().int());
+    try testing.expectEqual(9, actual.screens.active.cursor.x);
+    try testing.expectEqual(2, actual.screens.active.cursor.y);
+    try testing.expect(actual.screens.active.cursor.pending_wrap);
+    try testing.expect(expected.screens.active.cursor.style.eql(actual.screens.active.cursor.style));
+
+    // There's no text on either screen, and no scrollback.
+    for ([_][]const u8{ "", "\x1b[?1049l" }) |leave| {
+        terminal_c.vt_write(restored, leave.ptr, leave.len);
+        const screen = actual.screens.active;
+        try testing.expectEqual(4, screen.pages.total_rows);
+        const contents = try screen.dumpStringAlloc(testing.allocator, .{ .screen = .{} });
+        defer testing.allocator.free(contents);
+        try testing.expectEqualStrings("", std.mem.trim(u8, contents, "\n"));
+    }
+    try testing.expectEqual(.primary, actual.screens.active_key);
+}
+
+test "format plain without content" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer terminal_c.free(t);
+    terminal_c.vt_write(t, "Hello", 5);
+
+    // A caller that was compiled before the option existed passes a struct
+    // that ends before it, so whatever follows doesn't matter.
+    for ([_]struct { usize, []const u8 }{
+        .{ @sizeOf(TerminalOptions), "" },
+        .{ @offsetOf(TerminalOptions, "omit_content"), "Hello" },
+    }) |case| {
+        const size, const expected = case;
+        var opts: TerminalOptions = std.mem.zeroInit(TerminalOptions, .{});
+        opts.size = size;
+        opts.omit_content = true;
+        var f: Formatter = null;
+        try testing.expectEqual(Result.success, terminal_new(
+            &lib.alloc.test_allocator,
+            &f,
+            t,
+            opts,
+        ));
+        defer free(f);
+        var buf: [1024]u8 = undefined;
+        var written: usize = 0;
+        try testing.expectEqual(Result.success, format_buf(f, &buf, buf.len, &written));
+        try testing.expectEqualStrings(expected, buf[0..written]);
+    }
+}
+
+test "terminal_new invalid_value on selection without content" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer terminal_c.free(t);
+
+    var ref: grid_ref.CGridRef = .{};
+    try testing.expectEqual(Result.success, terminal_c.grid_ref(t, .{
+        .tag = .active,
+        .value = .{ .active = .{ .x = 0, .y = 0 } },
+    }, &ref));
+    const sel: selection_c.CSelection = .{ .start = ref, .end = ref };
+
+    var opts: TerminalOptions = std.mem.zeroInit(TerminalOptions, .{});
+    opts.selection = &sel;
+    opts.omit_content = true;
+    var f: Formatter = null;
+    try testing.expectEqual(Result.invalid_value, terminal_new(
+        &lib.alloc.test_allocator,
+        &f,
+        t,
+        opts,
+    ));
+    try testing.expect(f == null);
 }

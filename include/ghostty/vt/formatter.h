@@ -120,6 +120,24 @@ typedef struct {
   /** Optional selection to restrict output to a range.
    *  If NULL, the entire screen is formatted. */
   const GhosttySelection *selection;
+
+  /**
+   * Whether to leave out the content of the screen and its scrollback, so that
+   * only the state selected by `extra` is emitted. Writing that to a new
+   * terminal of the same size gives it the state, such as the modes, the
+   * active screen, the scrolling region, the tabstops, and the cursor, but
+   * none of the text.
+   *
+   * This is meant for VT output. Plain text output is empty with this option,
+   * and HTML output has at most the palette.
+   *
+   * If the next character would wrap to the next row, then the VT output that
+   * restores this replaces the saved cursor (DECSC) with the current one.
+   *
+   * `selection` must be NULL if this is true. Otherwise,
+   * ghostty_formatter_terminal_new() returns GHOSTTY_INVALID_VALUE.
+   */
+  bool omit_content;
 } GhosttyFormatterTerminalOptions;
 
 /**
