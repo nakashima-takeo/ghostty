@@ -373,11 +373,7 @@ pub const LoadingImage = struct {
 
         // Open our file right away before we do validation. This avoids
         // TOCTOU issues.
-        var file = std.Io.Dir.cwd().openFile(
-            io,
-            path,
-            .{},
-        ) catch |err| {
+        var file = openNonblock(io, path) catch |err| {
             log.warn("failed to open image file: {}", .{err});
             return error.InvalidData;
         };
@@ -405,6 +401,22 @@ pub const LoadingImage = struct {
             return error.InvalidData;
         };
 
+        // File must be a regular file. This is checked before the temporary
+        // file logic so that we never delete anything else.
+        if (file.stat(io)) |stat| {
+            if (stat.kind != .file) {
+                log.warn("file is not a regular file kind={}", .{stat.kind});
+                return error.InvalidData;
+            }
+        } else |err| {
+            log.warn("failed to stat file: {}", .{err});
+            return error.InvalidData;
+        }
+        clearNonblock(file) catch |err| {
+            log.warn("failed to clear O_NONBLOCK: {}", .{err});
+            return error.InvalidData;
+        };
+
         // Temporary file logic
         if (medium == .temporary_file) {
             assert(self.temporary_directory != null);
@@ -420,17 +432,6 @@ pub const LoadingImage = struct {
                 "tty-graphics-protocol",
             ) == null) return error.TemporaryFileNotNamedCorrectly;
             delete_path = abs_path;
-        }
-
-        // File must be a regular file
-        if (file.stat(io)) |stat| {
-            if (stat.kind != .file) {
-                log.warn("file is not a regular file kind={}", .{stat.kind});
-                return error.InvalidData;
-            }
-        } else |err| {
-            log.warn("failed to stat file: {}", .{err});
-            return error.InvalidData;
         }
 
         var buf: [4096]u8 = undefined;
@@ -472,6 +473,58 @@ pub const LoadingImage = struct {
         // Set our data
         assert(self.data.items.len == 0);
         self.data = managed;
+    }
+
+    /// Whether we can open files with O_NONBLOCK. On Windows, named pipes are
+    /// refused by their path instead, see kitty_windows.
+    const have_nonblock = switch (builtin.target.os.tag) {
+        .windows, .wasi, .freestanding, .other, .uefi => false,
+        else => true,
+    };
+
+    /// Opens a file for reading without waiting. The program chooses the
+    /// path, and opening a named pipe usually waits for a writer, opening a
+    /// serial device for a carrier.
+    fn openNonblock(
+        io: std.Io,
+        path: []const u8,
+    ) std.Io.File.OpenError!std.Io.File {
+        // std.Io has no option for this, so without O_NONBLOCK this is
+        // the usual open.
+        if (comptime !have_nonblock) {
+            return std.Io.Dir.cwd().openFile(io, path, .{});
+        }
+
+        var flags: posix.O = .{ .ACCMODE = .RDONLY, .NONBLOCK = true };
+        if (@hasField(posix.O, "CLOEXEC")) flags.CLOEXEC = true;
+        if (@hasField(posix.O, "LARGEFILE")) flags.LARGEFILE = true;
+        if (@hasField(posix.O, "NOCTTY")) flags.NOCTTY = true;
+        return .{
+            .handle = try posix.openat(posix.AT.FDCWD, path, flags, 0),
+            .flags = .{ .nonblocking = false },
+        };
+    }
+
+    /// Makes reads of a file from openNonblock wait for the data as usual.
+    ///
+    /// This must only be called for regular files. Opening /dev/fd/N can share
+    /// the flags with our own file descriptor N, and if that is a pty or a
+    /// pipe it may have to stay non-blocking.
+    fn clearNonblock(file: std.Io.File) !void {
+        if (comptime !have_nonblock) return;
+
+        const rc = posix.system.fcntl(file.handle, posix.F.GETFL, @as(u32, 0));
+        switch (posix.errno(rc)) {
+            .SUCCESS => {},
+            else => |err| return posix.unexpectedErrno(err),
+        }
+
+        var flags: usize = @intCast(rc);
+        flags &= ~@as(usize, 1 << @bitOffsetOf(posix.O, "NONBLOCK"));
+        switch (posix.errno(posix.system.fcntl(file.handle, posix.F.SETFL, flags))) {
+            .SUCCESS => {},
+            else => |err| return posix.unexpectedErrno(err),
+        }
     }
 
     /// Returns the canonical path of an open file after applying the file
@@ -1753,6 +1806,83 @@ test "image load: blocklist applies to opened file after symlink swap" {
     const safe_file = try tmp_dir.dir.openFile(io, "image.data", .{});
     defer safe_file.close(io);
     _ = try LoadingImage.validatedFilePath(io, safe_file, &path_buf);
+}
+
+test "image load: named pipe without a writer is rejected without waiting" {
+    // libc is required for mkfifo
+    if (comptime builtin.target.os.tag == .windows or
+        !builtin.link_libc) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const c = struct {
+        extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+    };
+
+    // If the load waits for a writer, this becomes one after a while so that
+    // the test fails instead of hanging.
+    const Writer = struct {
+        loaded: std.Io.Event = .unset,
+        needed: bool = false,
+
+        fn run(self: *@This(), path: [:0]const u8) void {
+            while (true) {
+                if (self.loaded.waitTimeout(testing.io, .{ .duration = .{
+                    .clock = .awake,
+                    .raw = .fromSeconds(10),
+                } })) |_| return else |_| {}
+
+                self.needed = true;
+                const fd = posix.openatZ(
+                    posix.AT.FDCWD,
+                    path,
+                    .{ .ACCMODE = .WRONLY, .NONBLOCK = true },
+                    0,
+                ) catch continue;
+                _ = std.c.close(fd);
+            }
+        }
+    };
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.printSentinel(
+        &path_buf,
+        "{s}/tty-graphics-protocol-image.data",
+        .{dir},
+        0,
+    );
+    try testing.expectEqual(0, c.mkfifo(path, 0o600));
+
+    for ([_]command.Transmission.Medium{ .file, .temporary_file }) |medium| {
+        var cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = medium,
+                .width = 1,
+                .height = 1,
+                .image_id = 31,
+            } },
+            .data = try alloc.dupe(u8, path),
+        };
+        defer cmd.deinit(alloc);
+
+        var writer: Writer = .{};
+        const thread = try std.Thread.spawn(.{}, Writer.run, .{ &writer, path });
+        const result = LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir));
+        writer.loaded.set(io);
+        thread.join();
+
+        try testing.expectError(error.InvalidData, result);
+        try testing.expect(!writer.needed);
+
+        // The pipe should still be there
+        try tmp_dir.dir.access(io, path, .{});
+    }
 }
 
 test "image load: windows UNC path is rejected before open" {
