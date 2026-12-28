@@ -416,13 +416,43 @@ pub const TerminalFormatter = struct {
                 const current = self.terminal.modes.get(mode);
                 const default_val = @field(self.terminal.modes.default, field);
 
-                if (current != default_val) {
-                    const tag: modespkg.ModeTag = @bitCast(@backingInt(mode));
-                    const prefix = if (tag.ansi) "" else "?";
-                    const suffix = if (current) "h" else "l";
-                    try writer.print("\x1b[{s}{d}{s}", .{ prefix, tag.value, suffix });
-                }
+                if (current != default_val) try writeMode(writer, mode, current);
             }
+
+            // Only one mouse event and format is in effect: the last one that
+            // was set, or none if a mode was reset after that.
+            try self.writeModeInEffect(
+                writer,
+                &.{
+                    .mouse_event_x10,
+                    .mouse_event_normal,
+                    .mouse_event_button,
+                    .mouse_event_any,
+                },
+                switch (self.terminal.flags.mouse_event) {
+                    .none => null,
+                    .x10 => .mouse_event_x10,
+                    .normal => .mouse_event_normal,
+                    .button => .mouse_event_button,
+                    .any => .mouse_event_any,
+                },
+            );
+            try self.writeModeInEffect(
+                writer,
+                &.{
+                    .mouse_format_utf8,
+                    .mouse_format_sgr,
+                    .mouse_format_urxvt,
+                    .mouse_format_sgr_pixels,
+                },
+                switch (self.terminal.flags.mouse_format) {
+                    .x10 => null,
+                    .utf8 => .mouse_format_utf8,
+                    .sgr => .mouse_format_sgr,
+                    .urxvt => .mouse_format_urxvt,
+                    .sgr_pixels => .mouse_format_sgr_pixels,
+                },
+            );
 
             // If we have a pin_map, add the bytes we wrote to map.
             if (self.pin_map) |*m| {
@@ -566,6 +596,42 @@ pub const TerminalFormatter = struct {
         }
 
         try screen_formatter.format(writer);
+    }
+
+    /// Of the given modes, only one is in effect even if more are set. All
+    /// set modes were written in the order of the enum, so if that leaves
+    /// another one in effect, write what changes it without changing which
+    /// modes are set. The modes must be given in the order of the enum.
+    fn writeModeInEffect(
+        self: TerminalFormatter,
+        writer: *std.Io.Writer,
+        modes: []const modespkg.Mode,
+        in_effect: ?modespkg.Mode,
+    ) std.Io.Writer.Error!void {
+        var last_set: ?modespkg.Mode = null;
+        var not_set: ?modespkg.Mode = null;
+        for (modes) |mode| {
+            if (self.terminal.modes.get(mode)) last_set = mode else not_set = mode;
+        }
+        if (last_set == in_effect) return;
+
+        if (in_effect) |mode| {
+            try writeMode(writer, mode, true);
+        } else if (not_set) |mode| {
+            // Resetting any of the modes leaves none in effect.
+            try writeMode(writer, mode, false);
+        }
+    }
+
+    fn writeMode(
+        writer: *std.Io.Writer,
+        mode: modespkg.Mode,
+        enabled: bool,
+    ) std.Io.Writer.Error!void {
+        const tag: modespkg.ModeTag = @bitCast(@backingInt(mode));
+        const prefix = if (tag.ansi) "" else "?";
+        const suffix = if (enabled) "h" else "l";
+        try writer.print("\x1b[{s}{d}{s}", .{ prefix, tag.value, suffix });
     }
 };
 
@@ -6720,6 +6786,90 @@ test "Terminal vt with modes" {
     try testing.expectEqual(t.modes.get(.bracketed_paste), t2.modes.get(.bracketed_paste));
     try testing.expectEqual(t.modes.get(.mouse_event_normal), t2.modes.get(.mouse_event_normal));
     try testing.expectEqual(t.modes.get(.wraparound), t2.modes.get(.wraparound));
+}
+
+test "Terminal vt with mouse modes in any order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Every sequence of three of these, applied to the events and formats
+    // at the same time.
+    const events = [_][]const u8{
+        "\x1b[?9h",    "\x1b[?9l",
+        "\x1b[?1000h", "\x1b[?1000l",
+        "\x1b[?1002h", "\x1b[?1002l",
+        "\x1b[?1003h", "\x1b[?1003l",
+    };
+    const formats = [_][]const u8{
+        "\x1b[?1005h", "\x1b[?1005l",
+        "\x1b[?1006h", "\x1b[?1006l",
+        "\x1b[?1015h", "\x1b[?1015l",
+        "\x1b[?1016h", "\x1b[?1016l",
+    };
+    for (0..events.len * events.len * events.len) |i| {
+        var t = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 2 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        for ([_]usize{
+            i / events.len / events.len,
+            i / events.len % events.len,
+            i % events.len,
+        }) |op| {
+            s.nextSlice(events[op]);
+            s.nextSlice(formats[op]);
+        }
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var formatter: TerminalFormatter = .init(&t, .vt);
+        formatter.content = .none;
+        formatter.extra = .none;
+        formatter.extra.modes = true;
+        try formatter.format(&builder.writer);
+
+        var t2 = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 2 });
+        defer t2.deinit(alloc);
+        var s2 = t2.vtStream();
+        defer s2.deinit();
+        s2.nextSlice(builder.writer.buffered());
+
+        try testing.expectEqual(t.modes.values, t2.modes.values);
+        try testing.expectEqual(t.flags.mouse_event, t2.flags.mouse_event);
+        try testing.expectEqual(t.flags.mouse_format, t2.flags.mouse_format);
+    }
+}
+
+test "Terminal vt with mouse modes only repeats a mode if needed" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "", "" },
+        .{ "\x1b[?1000h\x1b[?1000l", "" },
+        .{ "\x1b[?1006h\x1b[?1002h", "\x1b[?1002h\x1b[?1006h" },
+        .{ "\x1b[?1000h\x1b[?1003h", "\x1b[?1000h\x1b[?1003h" },
+        .{ "\x1b[?1015h\x1b[?1006h", "\x1b[?1006h\x1b[?1015h\x1b[?1006h" },
+        .{ "\x1b[?1000h\x1b[?1003h\x1b[?1003l", "\x1b[?1000h\x1b[?1003l" },
+    }) |case| {
+        const input, const expected = case;
+        var t = try Terminal.init(io, alloc, .{ .cols = 5, .rows = 2 });
+        defer t.deinit(alloc);
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice(input);
+
+        var builder: std.Io.Writer.Allocating = .init(alloc);
+        defer builder.deinit();
+        var formatter: TerminalFormatter = .init(&t, .vt);
+        formatter.content = .none;
+        formatter.extra = .none;
+        formatter.extra.modes = true;
+        try formatter.format(&builder.writer);
+        try testing.expectEqualStrings(expected, builder.writer.buffered());
+    }
 }
 
 test "Terminal vt with tabstops" {
